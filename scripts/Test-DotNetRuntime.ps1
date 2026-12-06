@@ -8,11 +8,17 @@ Run with Windows PowerShell 5.1 or later. This check can run inside an offline
 clean VM with only the extraction and this script mapped into the machine.
 .PARAMETER Bundle
 Path to the directory containing CommentaryWorker.exe.
+.PARAMETER PronunciationDictionary
+Path to the POC 06 example dictionary. Enables the extended qualification checks.
+.PARAMETER RequireReadOnly
+Require the current account to be unable to create a file in the install directory.
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [string] $Bundle
+    [string] $Bundle,
+    [string] $PronunciationDictionary,
+    [switch] $RequireReadOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -21,11 +27,26 @@ $executable = Join-Path $runtimePath 'CommentaryWorker.exe'
 if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
     throw 'The extracted directory must contain CommentaryWorker.exe.'
 }
+if ($RequireReadOnly) {
+    $probe = Join-Path $runtimePath ('.write-check-' + [Guid]::NewGuid().ToString('N'))
+    try {
+        [IO.File]::WriteAllText($probe, 'write check')
+    }
+    catch [UnauthorizedAccessException] {}
+    if (Test-Path -LiteralPath $probe) {
+        Remove-Item -LiteralPath $probe
+        throw 'The worker installation directory is writable by this account.'
+    }
+}
 
 $launch = New-Object System.Diagnostics.ProcessStartInfo
 $launch.FileName = $executable
 $launch.WorkingDirectory = [System.IO.Path]::GetTempPath()
 $launch.Arguments = '--cpu-profile balanced'
+if ($PronunciationDictionary) {
+    $dictionaryPath = (Resolve-Path -LiteralPath $PronunciationDictionary).ProviderPath
+    $launch.Arguments += ' --pronunciation-dictionary "' + $dictionaryPath + '"'
+}
 $launch.UseShellExecute = $false
 $launch.CreateNoWindow = $true
 $launch.RedirectStandardInput = $true
@@ -47,13 +68,76 @@ function Receive-Reply($Worker, $EventName, $RequestId) {
         throw "The worker exited or timed out waiting for $EventName."
     }
     $reply = ConvertFrom-Json -InputObject $read.Result
-    if ($reply.event -eq 'error') {
+    if ($reply.event -eq 'error' -and $EventName -ne 'error') {
         throw "Worker error $($reply.code). $($reply.message)"
     }
     if ($reply.event -ne $EventName -or $reply.id -ne $RequestId) {
         throw "Unexpected worker reply $($reply.event) for $($reply.id)."
     }
     return $reply
+}
+
+function Send-Request($Worker, $Message) {
+    $Worker.StandardInput.WriteLine((ConvertTo-Json -InputObject $Message -Compress))
+}
+
+function Test-Queue($Worker) {
+    $speech = 'The next result has arrived. Please read the full announcement. ' * 35
+    Send-Request $Worker @{ id = 'long'; op = 'synthesize'; voice = 'am_michael'; text = $speech }
+    $null = Receive-Reply $Worker 'accepted' 'long'
+    $wait = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Send-Request $Worker @{ id = 'health'; op = 'health' }
+        $health = Receive-Reply $Worker 'health' 'health'
+    } until ($health.active -or $wait.Elapsed.TotalSeconds -gt 5)
+    if (-not $health.active) { throw 'The long request did not become active.' }
+    foreach ($i in 1..5) {
+        Send-Request $Worker @{ id = "q$i"; op = 'synthesize'; voice = 'bm_george'; text = 'Queue validation.' }
+    }
+    Send-Request $Worker @{ id = 'cancel-queued'; op = 'cancel'; target = 'q4' }
+    Send-Request $Worker @{ id = 'cancel-active'; op = 'cancel'; target = 'long' }
+    foreach ($i in 1..4) { $null = Receive-Reply $Worker 'accepted' "q$i" }
+    if ((Receive-Reply $Worker 'error' 'q5').code -ne 'queue_full') {
+        throw 'Expected queue_full when all four waiting slots are occupied.'
+    }
+    if ((Receive-Reply $Worker 'cancelling' 'cancel-queued').state -ne 'queued') {
+        throw 'Expected queued cancellation.'
+    }
+    $null = Receive-Reply $Worker 'cancelled' 'q4'
+    if ((Receive-Reply $Worker 'cancelling' 'cancel-active').state -ne 'active') {
+        throw 'Expected active cancellation.'
+    }
+    $null = Receive-Reply $Worker 'cancelled' 'long'
+    foreach ($i in 1..3) { $null = Receive-Reply $Worker 'completed' "q$i" }
+    Write-Output 'Validated FIFO completion, queue saturation, and queued and active cancellation.'
+}
+
+function Test-Modules($Worker, $InstallPath) {
+    $loaded = @{}
+    foreach ($module in $Worker.Modules) { $loaded[$module.ModuleName] = $module.FileName }
+    foreach ($name in 'coreclr.dll', 'hostfxr.dll', 'hostpolicy.dll', 'onnxruntime.dll', 'uccharan.dll',
+        'msvcp140.dll', 'msvcp140_1.dll', 'vcruntime140.dll', 'vcruntime140_1.dll') {
+        # Windows may report a short path for a native DLL loaded from a Unicode directory.
+        $expected = Get-Item -LiteralPath (Join-Path $InstallPath $name)
+        if (-not $loaded.ContainsKey($name) -or $loaded[$name] -ine $expected.FullName) {
+            $shell = New-Object -ComObject Scripting.FileSystemObject
+            if (-not $loaded.ContainsKey($name) -or $shell.GetFile($loaded[$name]).ShortPath -ine
+                $shell.GetFile($expected.FullName).ShortPath) {
+                throw "Expected an app-local module for $name."
+            }
+        }
+    }
+    if (@($loaded.Keys | Where-Object { $_ -like 'python*' }).Count) {
+        throw 'The worker loaded a Python runtime.'
+    }
+    Write-Output 'Verified nine application-local modules.'
+}
+
+function Close-Worker($Worker, $Diagnostics) {
+    if (-not $Worker.HasExited) { $Worker.Kill(); $Worker.WaitForExit() }
+    $stderr = $Diagnostics.GetAwaiter().GetResult()
+    if ($stderr) { [Console]::Error.Write($stderr) }
+    $Worker.Dispose()
 }
 
 $worker = [System.Diagnostics.Process]::Start($launch)
@@ -87,6 +171,22 @@ try {
         }
         Write-Output "Validated $voice with $($wav.Length) WAV bytes."
     }
+    if ($PronunciationDictionary) {
+        Send-Request $worker @{ id = 'dictionary'; op = 'synthesize'; voice = 'bm_george';
+            text = 'Qzxwv.'; include_phonemes = $true }
+        $null = Receive-Reply $worker 'accepted' 'dictionary'
+        $result = Receive-Reply $worker 'completed' 'dictionary'
+        $expected = 'k' + [char]0x02c8 + 'w' + [char]0x026a + 'ks.'
+        if ($result.phonemes[0][0] -cne $expected) {
+            throw 'The example dictionary pronunciation was not used.'
+        }
+        $worker.StandardInput.WriteLine('{"invalid":')
+        if ((Receive-Reply $worker 'error' $null).code -ne 'invalid_json') {
+            throw 'Expected a structured error for malformed JSON.'
+        }
+        Test-Modules $worker $runtimePath
+        Test-Queue $worker
+    }
     $worker.StandardInput.WriteLine('{"id":"stop","op":"shutdown"}')
     $null = Receive-Reply $worker 'shutting_down' 'stop'
     $null = Receive-Reply $worker 'stopped' 'stop'
@@ -95,11 +195,25 @@ try {
     }
 }
 finally {
-    if (-not $worker.HasExited) {
-        $worker.Kill()
-        $worker.WaitForExit()
+    Close-Worker $worker $diagnostics
+}
+
+if ($PronunciationDictionary) {
+    $worker = [System.Diagnostics.Process]::Start($launch)
+    $diagnostics = $worker.StandardError.ReadToEndAsync()
+    try {
+        $null = Receive-Reply $worker 'starting' $null
+        $null = Receive-Reply $worker 'ready' $null
+        Send-Request $worker @{ id = 'eof'; op = 'synthesize'; voice = 'am_michael'; text = 'Restart verified.' }
+        $worker.StandardInput.Close()
+        $null = Receive-Reply $worker 'accepted' 'eof'
+        $null = Receive-Reply $worker 'completed' 'eof'
+        if (-not $worker.WaitForExit(20000) -or $worker.ExitCode -ne 0) {
+            throw 'The restarted worker did not drain accepted work and exit on EOF.'
+        }
+        Write-Output 'Validated restart and stdin disconnection.'
     }
-    $stderr = $diagnostics.GetAwaiter().GetResult()
-    if ($stderr) { [Console]::Error.Write($stderr) }
-    $worker.Dispose()
+    finally {
+        Close-Worker $worker $diagnostics
+    }
 }

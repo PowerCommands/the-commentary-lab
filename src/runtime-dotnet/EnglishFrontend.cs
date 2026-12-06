@@ -12,12 +12,16 @@ internal sealed class EnglishFrontend : IDisposable
     private static readonly Regex Override = new(@"\[[^\[\]\r\n]+\]\(/([^/\r\n]+?)/\)",
         RegexOptions.NonBacktracking);
     private static readonly Regex SentenceEnd = new("[.!?…][\"”)]*(?=\\s)");
+    private static readonly Regex SaintInStreetName = new(
+        @"\bSt\.(?=[ \t]+\p{Lu}[\p{L}\p{M}'’-]*(?:[ \t]+\p{Lu}[\p{L}\p{M}'’-]*){0,2}[ \t]+(?:Street|Road|Avenue|Square|Place|Lane)\b)");
     private readonly IReadOnlyDictionary<char, long> vocabulary;
+    private readonly PronunciationDictionary dictionary;
     private readonly PhonemizerHandle handle;
 
-    public EnglishFrontend(IReadOnlyDictionary<char, long> vocabulary)
+    public EnglishFrontend(IReadOnlyDictionary<char, long> vocabulary, PronunciationDictionary dictionary)
     {
         this.vocabulary = vocabulary;
+        this.dictionary = dictionary;
         if (Marshal.PtrToStringUTF8(Native.uccharan_version()) != "1.2.1")
             throw new InvalidOperationException("The worker requires uccharan 1.2.1.");
         handle = Native.uccharan_new();
@@ -31,19 +35,42 @@ internal sealed class EnglishFrontend : IDisposable
     public List<string> Phonemize(string text, char accent)
     {
         string language = accent == 'b' ? "en-gb" : "en-us";
+        return Split(ApplyPronunciations(text, accent, vocabulary, dictionary,
+            part => Pronounce(part, language)));
+    }
+
+    internal static string ApplyPronunciations(string text, char accent, IReadOnlyDictionary<char, long> vocabulary,
+        PronunciationDictionary dictionary, Func<string, string> pronounce)
+    {
         var result = new StringBuilder();
+        bool usedDictionary = false;
         int offset = 0;
         foreach (Match match in Override.Matches(text))
         {
-            AppendText(text[offset..match.Index]);
+            AppendTerms(text[offset..match.Index]);
             string phones = match.Groups[1].Value.Trim();
-            if (!phones.Any(char.IsLetter) || !phones.All(vocabulary.ContainsKey))
+            if (!PronunciationDictionary.ValidPhones(phones, vocabulary))
                 throw new SpeechTextException("The pronunciation override contains unsupported phonemes.");
             result.Append(phones);
             offset = match.Index + match.Length;
         }
-        AppendText(text[offset..]);
-        return Split(new string(result.ToString().Where(vocabulary.ContainsKey).ToArray()));
+        AppendTerms(text[offset..]);
+        if (usedDictionary && result.Length > 16_000)
+            throw new SpeechTextException("Dictionary expansion exceeds 16000 phonemes in one segment.");
+        return new string(result.ToString().Where(vocabulary.ContainsKey).ToArray());
+
+        void AppendTerms(string part)
+        {
+            int start = 0;
+            foreach (var term in dictionary.MatchTerms(part, accent))
+            {
+                AppendText(part[start..term.Index]);
+                result.Append(term.Phones);
+                start = term.Index + term.Length;
+                usedDictionary = true;
+            }
+            AppendText(part[start..]);
+        }
 
         void AppendText(string part)
         {
@@ -56,11 +83,13 @@ internal sealed class EnglishFrontend : IDisposable
             string trimmed = part.Trim();
             if (trimmed.Length == 0)
                 return;
-            result.Append(Pronounce(trimmed, language));
+            result.Append(pronounce(NormalizeStreetName(trimmed)));
             if (trailing)
                 result.Append(' ');
         }
     }
+
+    internal static string NormalizeStreetName(string text) => SaintInStreetName.Replace(text, "Saint");
 
     public IReadOnlyList<string> ValidateChunks(IReadOnlyList<string> chunks)
     {

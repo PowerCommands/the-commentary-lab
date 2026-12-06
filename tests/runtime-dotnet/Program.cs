@@ -48,6 +48,52 @@ Check("Prefer sentence boundaries and enforce the Kokoro chunk limit", () =>
     Throws<SpeechTextException>(() => EnglishFrontend.Split(new string('a', 401)));
     Throws<SpeechTextException>(() => EnglishFrontend.Split("!?"));
 });
+Check("Validate dictionary schema, normalized duplicates, and phonemes", () =>
+{
+    var vocab = Vocabulary();
+    Throws<InvalidDataException>(() => PronunciationDictionary.ParseApplication("{}"u8.ToArray(), vocab));
+    Throws<JsonException>(() => PronunciationDictionary.ParseApplication("["u8.ToArray(), vocab));
+    Throws<DecoderFallbackException>(() => PronunciationDictionary.ParseApplication(new byte[] { 0xff }, vocab));
+    foreach (string invalid in new[]
+    {
+        """[{"text":"term","ipa":"☃"}]""",
+        """[{"text":"term","ipa":"."}]""",
+        """[{"text":"term","ipa":"a","ipa":"b"}]""",
+        """[{"text":"term"}]""",
+        """[{"text":"term","en":"a"}]""",
+        """[{"text":"term","ipa":3}]""",
+        """[{"text":"term, two","ipa":"a"}]""",
+        """[{"text":"CAFÉ  Road","ipa":"a"},{"text":"cafe\u0301 road","ipa":"b"}]""",
+    })
+        Throws<InvalidDataException>(() => PronunciationDictionary.ParseApplication(Encoding.UTF8.GetBytes(invalid), vocab));
+    byte[] bom = [0xef, 0xbb, 0xbf, .. "[]"u8];
+    Assert(!PronunciationDictionary.ParseApplication(bom, vocab).MatchTerms("Nguyen", 'a').Any());
+});
+Check("Apply inline, accent, application, and built-in pronunciation precedence", () =>
+{
+    var vocab = Vocabulary();
+    var dictionary = PronunciationDictionary.ParseApplication("""
+        [{"text":"St. James Street","ipa":"a"},
+         {"text":"Nguyen","ipa":"wɪn","en-gb":"ŋwɪn"},
+         {"text":"Nguyen Lake","en-us":"b"},
+         {"text":"Siobhan","en-us":"e"},
+         {"text":"Qzxwv","ipa":"kɪks"},
+         {"text":"Zyvraq","ipa":"zɪvɹæk"}]
+        """u8.ToArray(), vocab);
+    string Apply(string text, char accent) => EnglishFrontend.ApplyPronunciations(text, accent,
+        vocab, dictionary, part => part);
+    Assert(Apply("[Nguyen](/b/) NGUYEN LAKE", 'a') == "b b");
+    Assert(Apply("NGUYEN LAKE", 'b') == "ŋwɪn LAKE");
+    Assert(Apply("Siobhan, Saoirse.", 'a') == "e, sˈɪɹʃə.");
+    Assert(Apply("Siobhan", 'b') == "ʃəvˈɔn");
+    Assert(Apply("St. James Street.", 'a') == "a.");
+    Assert(Apply("Qzxwv Zyvraq", 'a') == "kɪks zɪvɹæk");
+    Assert(!dictionary.MatchTerms("Qzxwvs", 'a').Any());
+    Assert(EnglishFrontend.NormalizeStreetName("Meet on St. James Street.") == "Meet on Saint James Street.");
+    Assert(EnglishFrontend.NormalizeStreetName("Walk along Main St. Turn left.") == "Walk along Main St. Turn left.");
+    Assert(EnglishFrontend.NormalizeStreetName("Starts at 8:05 a.m. on 06/12/2026.") ==
+        "Starts at 8:05 a.m. on 06/12/2026.");
+});
 Check("Encode PCM16 saturation, ties to even, and exact silence", () =>
 {
     float[] speech = [1, 1, 1, 1, 1, 1];
@@ -81,6 +127,9 @@ static SpeechRequest Parse(string text)
     using var json = JsonDocument.Parse(text);
     return SpeechRequest.Parse(Protocol.Fields(json.RootElement), ["am_michael"]);
 }
+
+static Dictionary<char, long> Vocabulary() =>
+    " abeksvwzAILKE,.ʃəˈɔnɪɹʊŋiæe".Distinct().ToDictionary(character => character, _ => 1L);
 
 static void Check(string name, Action test)
 {

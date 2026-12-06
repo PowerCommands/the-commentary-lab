@@ -1,8 +1,9 @@
 # Copyright 2027 PowerCommands
 # SPDX-License-Identifier: Apache-2.0
-"""Fetch, build, and verify the local POC 05 Windows x64 .NET ZIP."""
+"""Fetch, build, and verify the local Windows x64 .NET qualification ZIP."""
 
 import argparse
+import hashlib
 import json
 import os
 import subprocess
@@ -109,6 +110,28 @@ def verify_bundle(root: Path) -> int:
     return len(inventory)
 
 
+def verify_archive(root: Path, archive: Path) -> str:
+    """Verify the ZIP checksum and compare its content to the verified folder."""
+    inventory = root / "file-sha256.txt"
+    expected = {name: digest for digest, name in
+                (line.split(maxsplit=1) for line in inventory.read_text(encoding="utf-8").splitlines())}
+    expected[inventory.name] = sha256_file(inventory)
+    digest, name = archive.with_suffix(".zip.sha256").read_text(encoding="ascii").split()
+    if archive.name != name or sha256_file(archive) != digest:
+        raise ValueError("The archive failed SHA-256 verification.")
+    with zipfile.ZipFile(archive) as source:
+        if sorted(source.namelist()) != sorted(expected):
+            raise ValueError("The ZIP member list differs from the verified folder inventory.")
+        for member in source.infolist():
+            contents = hashlib.sha256()
+            with source.open(member) as stream:
+                for block in iter(lambda: stream.read(1024 * 1024), b""):
+                    contents.update(block)
+            if contents.hexdigest() != expected[member.filename]:
+                raise ValueError(f"The ZIP member failed SHA-256 verification: {member.filename}.")
+    return digest
+
+
 def build(inputs: Path, cache: Path, models: Path, output: Path) -> None:
     """Publish from pinned local packages and write a reproducible ZIP and SHA-256."""
     if sysconfig.get_platform() != "win-amd64":
@@ -125,7 +148,8 @@ def build(inputs: Path, cache: Path, models: Path, output: Path) -> None:
         bundle = work / "bundle"
         dotnet(cache, "restore", "--locked-mode", "--source", str(cache), "-p:NuGetAudit=false")
         dependencies = _dotnet_dependencies(cache, work / "licenses")
-        dotnet(cache, "publish", "-c", "Release", "--no-restore", "-o", str(bundle))
+        dotnet(cache, "build", "-c", "Release", "--no-restore", "--no-incremental")
+        dotnet(cache, "publish", "-c", "Release", "--no-build", "-o", str(bundle))
         for file in bundle.iterdir():
             if file.suffix in {".lib", ".pdb"} or file.name == "createdump.exe":
                 file.unlink()
@@ -144,8 +168,15 @@ def build(inputs: Path, cache: Path, models: Path, output: Path) -> None:
         for name in ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"):
             _copy(ROOT / name, bundle / name)
         _copy(ROOT / "docs/architecture/runtime-protocol.md", bundle / "PROTOCOL.md")
+        _copy(ROOT / "docs/architecture/windows-distribution.md", bundle / "DISTRIBUTION.md")
+        _copy(ROOT / "examples/runtime-csharp/pronunciations.json", bundle / "pronunciations.example.json")
         runtime = {"worker": "CommentaryWorker.exe", "protocol": 1, "rid": "win-x64",
                    "sdk": SDK, "model": "onnx/model.onnx", "nuget": dependencies,
+                   "model_license": "Apache-2.0", "distribution_status": "local-qualification",
+                   "model_revision": "1939ad2a8e416c0acfeecc08a694d14ef25f2231",
+                   "native_dependencies": {"uccharan": {"version": UCCHARAN_VERSION, "license": "Apache-2.0",
+                                                        "data_terms": "licenses/uccharan/DATA_LICENSES.md"},
+                                           "visual_cpp": {"version": "14.44.35211.0", "license": "Microsoft software terms"}},
                    "build_inputs": {name: {"sha256": pin[1], "source": pin[2]}
                                     for name, pin in pinned.items()}}
         (bundle / "runtime-manifest.json").write_text(
@@ -183,10 +214,8 @@ def main() -> int:
         else:
             count = verify_bundle(args.output)
             archive = args.output.with_suffix(".zip")
-            expected, name = archive.with_suffix(".zip.sha256").read_text(encoding="ascii").split()
-            if archive.name != name or sha256_file(archive) != expected:
-                raise ValueError("The archive failed SHA-256 verification.")
-            print(f"Verified {count} distribution files and ZIP {expected}.")
+            digest = verify_archive(args.output, archive)
+            print(f"Verified {count} distribution files and ZIP {digest}.")
     except (OSError, ValueError, subprocess.SubprocessError, zipfile.BadZipFile) as error:
         parser.exit(1, f"Packaging failed: {error}\n")
     return 0

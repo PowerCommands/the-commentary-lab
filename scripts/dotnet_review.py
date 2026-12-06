@@ -1,6 +1,6 @@
 # Copyright 2027 PowerCommands
 # SPDX-License-Identifier: Apache-2.0
-"""Generate matched inference and natural-speech comparisons for POC 05."""
+"""Generate matched inference and natural-speech comparisons for the .NET worker."""
 
 import argparse
 import hashlib
@@ -8,6 +8,7 @@ import html
 import json
 import random
 import wave
+from contextlib import ExitStack
 from io import BytesIO
 from pathlib import Path
 
@@ -15,7 +16,7 @@ import numpy as np
 
 from commentary_lab.expression import ExpressionProfile, SpeechSegment
 
-from .benchmark_optimization import BUNDLE
+from .benchmark_dotnet_runtime import PYTHON_BUNDLE
 from .build_dotnet_runtime import DEFAULT_OUTPUT
 from .expression_cases import DYNAMIC, PRIMARY, PRONUNCIATION, TEXT_CASES, Case
 from .runtime_client import RuntimeClient, case_request
@@ -23,6 +24,7 @@ from .validate_runtime import _validate_wav
 
 VOICES = ("am_michael", "bm_george", "bf_emma", "af_heart")
 RECORDINGS = Path("output/audio/poc-05")
+OVERRIDE_PROBES = {"names", "unfamiliar-words", "application-dictionary"}
 PRONUNCIATION_PROBES = {
     "names": "Dr. Nguyen met Saoirse, Siobhan, and Maya Brown in Worcester.",
     "numbers": "The 21st runner paid $1,234.56 for 3.75 kilograms at 50%.",
@@ -58,13 +60,14 @@ def _metrics(samples: np.ndarray) -> dict:
     edges = np.flatnonzero(np.diff(np.r_[False, quiet, False]))
     return {"samples": samples.size, "seconds": samples.size / 24000,
             "peak": float(np.max(np.abs(samples))), "rms": float(np.sqrt(np.mean(samples ** 2))),
+            "pcm_rail_samples": int(np.count_nonzero((samples == -1) | (samples == 32767 / 32768))),
             "quiet_windows_10ms": int(np.count_nonzero(quiet)),
             "quiet_runs_10ms": edges.reshape(-1, 2).tolist()}
 
 
-def _comparison(reference: bytes, candidate: bytes) -> dict:
+def _comparison(reference: bytes, candidate: bytes, labels: tuple[str, str] = ("python", "dotnet")) -> dict:
     a, b = _pcm(reference), _pcm(candidate)
-    result = {"python": _metrics(a), "dotnet": _metrics(b), "wav_identical": reference == candidate,
+    result = {labels[0]: _metrics(a), labels[1]: _metrics(b), "wav_identical": reference == candidate,
               "duration_delta_seconds": (b.size - a.size) / 24000}
     if a.size == b.size:
         delta = (b - a) * 32768
@@ -76,8 +79,9 @@ def _comparison(reference: bytes, candidate: bytes) -> dict:
     return result
 
 
-def _render(reference: RuntimeClient, candidate: RuntimeClient,
-            case: Case, voice: str, output: Path, rng: random.Random) -> dict:
+def _render(reference: RuntimeClient, candidate: RuntimeClient, case: Case, voice: str,
+            output: Path, rng: random.Random, baseline: RuntimeClient | None,
+            configured: RuntimeClient | None) -> dict:
     request = case_request(case, voice, phonemes=True)
     python, python_wav = reference.synthesize(**request)
     dotnet, dotnet_wav = candidate.synthesize(**request)
@@ -93,6 +97,15 @@ def _render(reference: RuntimeClient, candidate: RuntimeClient,
 
     filenames = {}
     source = {"python": python_wav, "dotnet": dotnet_wav, "exact": exact_wav}
+    extra = {}
+    if baseline:
+        old, source["baseline"] = baseline.synthesize(**request)
+        extra["baseline_phonemes"] = old["phonemes"]
+        extra["poc05_comparison"] = _comparison(source["baseline"], dotnet_wav, ("baseline", "dotnet"))
+    if configured:
+        custom, source["configured"] = configured.synthesize(**request)
+        extra["configured_phonemes"] = custom["phonemes"]
+        extra["dictionary_comparison"] = _comparison(dotnet_wav, source["configured"], ("dotnet", "configured"))
     for engine, wav in source.items():
         name = f"wav/{rng.getrandbits(64):016x}.wav"
         (output / name).write_bytes(wav)
@@ -104,18 +117,20 @@ def _render(reference: RuntimeClient, candidate: RuntimeClient,
             "python_phonemes": python["phonemes"], "dotnet_phonemes": dotnet["phonemes"],
             "phonemes_identical": python["phonemes"] == dotnet["phonemes"],
             "end_to_end": _comparison(python_wav, dotnet_wav),
-            "matched_inference": _comparison(python_wav, exact_wav)}
+            "matched_inference": _comparison(python_wav, exact_wav), **extra}
 
 
 def _page(records: list[dict], output: Path, *, blind: bool) -> None:
-    intro = ("Listen to both takes before opening the identified page. "
+    qualification = "baseline" in records[0]["files"]
+    title = "POC 06 listening comparison" if qualification else "POC 05 listening comparison"
+    intro = ("Listen to the takes before opening the identified page. "
              "Compare pronunciation, timing, prosody, and expression."
-             if blind else "The third track feeds Python's exact phoneme chunks to the .NET worker. "
-                           "The natural-text tracks use each worker's own English frontend.")
+             if blind else "The exact-input track feeds Python's phoneme chunks to the current .NET worker. "
+                           "The other tracks take natural text as input.")
     rng = random.Random(505)
     parts = ["""<!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>POC 05 listening comparison</title>
+<title>{TITLE}</title>
 <style>
 body { font: 1rem/1.5 system-ui, sans-serif; max-width: 62rem; margin: 2rem auto; padding: 0 1rem }
 article { border-top: 1px solid #8886; padding: 1rem 0 }
@@ -124,27 +139,32 @@ h2 { font-size: 1.15rem }
 audio { width: 100%; margin-top: .3rem }
 pre { white-space: pre-wrap }
 </style>
-<h1>POC 05 listening comparison</h1>""", f"<p>{intro}</p>"]
+<h1>{TITLE}</h1>""".replace("{TITLE}", title), f"<p>{intro}</p>"]
     link = "index.html" if blind else "blind.html"
     parts.append(f'<p><a href="{link}">{"Identified comparison" if blind else "Blind comparison"}</a></p>')
     for row in records:
         title = html.escape(f"{row['label']} — {row['voice']}")
         text = html.escape(" ".join(part["text"] for part in row["segments"]))
         parts.append(f'<article><h2>{title}</h2><p>{text}</p><div class="takes">')
-        engines = ["python", "dotnet"] if blind else ["python", "dotnet", "exact"]
+        pair = ["baseline", "dotnet"] if qualification else ["python", "dotnet"]
+        engines = [*pair] if blind else list(row["files"])
+        if blind and "configured" in row["files"]:
+            engines.append("configured")
+        versions = {"python": "Python FP32", "dotnet": "POC 06 candidate" if qualification else ".NET FP32",
+                    "exact": ".NET with Python phonemes", "baseline": "POC 05 native",
+                    "configured": "POC 06 with example dictionary"}
         if blind:
             rng.shuffle(engines)
-        labels = ["Take A", "Take B"] if blind else ["Python FP32", ".NET FP32", ".NET with Python phonemes"]
-        for engine, label in zip(engines, labels, strict=True):
+        for index, engine in enumerate(engines):
+            label = f"Take {'ABC'[index]}" if blind else versions[engine]
             waveform = row["files"][engine]
             parts.append(f'<div>{label}<br><audio controls preload="none" src="{waveform}"></audio></div>')
         parts.append("</div>")
         if not blind:
-            def phones(key: str) -> str:
-                return html.escape("\n".join(" | ".join(part) for part in row[key]))
-
-            parts.append(f"<details><summary>Phoneme chunks</summary><pre>Python: {phones('python_phonemes')}"
-                         f"\n.NET: {phones('dotnet_phonemes')}</pre></details>")
+            phones = [f"{versions[engine]}: " + "\n".join(" | ".join(part) for part in row[key])
+                      for engine in engines if (key := f"{engine}_phonemes") in row]
+            parts.append("<details><summary>Phoneme chunks</summary><pre>" +
+                         html.escape("\n".join(phones)) + "</pre></details>")
         parts.append("</article>")
     parts.append("</html>")
     output.write_text("\n".join(parts) + "\n", encoding="utf-8")
@@ -163,30 +183,50 @@ def verify(output: Path) -> int:
             _validate_wav(wav)
             if hashlib.sha256(wav).hexdigest() != row["sha256"][engine]:
                 raise ValueError(f"WAV checksum mismatch for {name}.")
-            if name not in pages[0] or (name in pages[1]) != (engine != "exact"):
+            blind_tracks = {"baseline", "dotnet", "configured"} if "baseline" in row["files"] else {"python", "dotnet", "configured"}
+            if name not in pages[0] or (name in pages[1]) != (engine in blind_tracks):
                 raise ValueError(f"Unexpected playback references for {name}.")
     return len(inventory)
 
 
-def generate(python_bundle: Path, dotnet_bundle: Path, output: Path, cpu: str) -> None:
+def generate(python_bundle: Path, dotnet_bundle: Path, output: Path, cpu: str,
+             baseline_bundle: Path | None, dictionary: Path | None) -> None:
     """Render a fixed cohort with the prioritized voices and document the comparison."""
-    (output / "wav").mkdir(parents=True)
+    (output / "wav").mkdir(parents=True, exist_ok=True)
+    if any((output / "wav").iterdir()):
+        raise ValueError("Choose a fresh output directory for the listening corpus.")
     rng = random.Random(27105)
     arguments = () if cpu == "default" else ("--cpu-profile", cpu)
     records = []
-    with RuntimeClient(python_bundle, arguments=arguments) as reference, RuntimeClient(
-        dotnet_bundle, arguments=arguments
-    ) as candidate:
-        for client in (reference, candidate):
+    with ExitStack() as stack:
+        def launch(bundle: Path, options: tuple[str, ...] = arguments) -> RuntimeClient:
+            client = stack.enter_context(RuntimeClient(bundle, arguments=options))
             client.expect("starting")
             client.expect("ready")
-        for case in _cases():
-            voices = VOICES if case.group in {"profiles", "pronunciation", "dynamic-pacing"} else VOICES[:2]
+            return client
+
+        reference = launch(python_bundle)
+        candidate = launch(dotnet_bundle)
+        baseline = launch(baseline_bundle) if baseline_bundle else None
+        configured = launch(dotnet_bundle, (*arguments, "--pronunciation-dictionary", str(dictionary.resolve()))) if dictionary else None
+        cases = _cases()
+        if baseline or configured:
+            text = "Nguyen from Worcester announced the 21st result. Attendance increased by 12.5%."
+            cases.append(Case("linguistics", "application-dictionary", "Names and statistics",
+                              "Application dictionary", text, (SpeechSegment(text),), ExpressionProfile(),
+                              "Custom Kokoro phonemes", "Compare names in context."))
+        for case in cases:
+            voices = VOICES if baseline or case.group in {"profiles", "pronunciation", "dynamic-pacing"} else VOICES[:2]
             for voice in voices:
-                records.append(_render(reference, candidate, case, voice, output, rng))
+                records.append(_render(reference, candidate, case, voice, output, rng, baseline,
+                                       configured if case.name in OVERRIDE_PROBES else None))
             print(f"Rendered {case.name}.", flush=True)
         reference.shutdown()
         candidate.shutdown()
+        if baseline:
+            baseline.shutdown()
+        if configured:
+            configured.shutdown()
     payload = {"cpu_profile": cpu, "sample_rate": 24000, "samples": records}
     (output / "comparisons.json").write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
                                              encoding="utf-8")
@@ -194,18 +234,66 @@ def generate(python_bundle: Path, dotnet_bundle: Path, output: Path, cpu: str) -
     _page(records, output / "blind.html", blind=True)
 
 
+def verify_controls(bundle: Path, output: Path, cpu: str) -> None:
+    """Measure rate and check exact pause and fade frames in four voices."""
+    measurements = {}
+    with RuntimeClient(bundle, arguments=("--cpu-profile", cpu)) as client:
+        client.expect("starting")
+        client.expect("ready")
+        for voice in VOICES:
+            rate_cases = (TEXT_CASES[8], TEXT_CASES[0], TEXT_CASES[9])
+            durations = {str(case.profile.speed): _validate_wav(client.synthesize(
+                **case_request(case, voice))[1]) for case in rate_cases}
+            slow, normal, fast = durations.values()
+            if not slow > normal > fast:
+                raise ValueError(f"Expected ordered rate durations for {voice}.")
+
+            plain, wav = client.synthesize(**case_request(DYNAMIC[3], voice))
+            faded, faded_wav = client.synthesize(**case_request(DYNAMIC[4], voice))
+            samples, with_fades = _pcm(wav), _pcm(faded_wav)
+            if (plain["pause_frames"] != [0, 0, 14_400] or faded["pause_frames"] != plain["pause_frames"]
+                    or faded["segment_frames"] != plain["segment_frames"] or samples.size != with_fades.size):
+                raise ValueError(f"Pause or fade changed frame accounting for {voice}.")
+            start = 0
+            for index, frames in enumerate(plain["segment_frames"]):
+                end = start + frames
+                first = start + (120 if index > 0 else 0)
+                last = end - (120 if index < 3 else 0)
+                if not np.array_equal(samples[first:last], with_fades[first:last]):
+                    raise ValueError(f"Fade changed samples outside the 5 ms join for {voice}.")
+                if index < 3:
+                    pause = plain["pause_frames"][index]
+                    if (with_fades[end - 1] or with_fades[end + pause] or
+                            np.any(samples[end:end + pause]) or np.any(with_fades[end:end + pause])):
+                        raise ValueError(f"Expected zero at the faded join and during the pause for {voice}.")
+                    start = end + pause
+            measurements[voice] = {"rate_durations_seconds": durations, "pause_frames": plain["pause_frames"],
+                                   "fade_frames": 120, "fade_duration_seconds": _validate_wav(faded_wav)}
+        client.shutdown()
+    output.mkdir(parents=True, exist_ok=True)
+    path = output / "controls.json"
+    path.write_text(json.dumps(measurements, indent=2) + "\n", encoding="utf-8")
+    print(f"Verified rate, pause and fade behavior for {len(measurements)} voices. {path}")
+
+
 def main() -> int:
     """Generate or verify the local POC 05 comparisons."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("samples", "verify"))
-    parser.add_argument("--python-bundle", type=Path, default=BUNDLE)
+    parser.add_argument("mode", choices=("samples", "verify", "controls"))
+    parser.add_argument("--python-bundle", type=Path, default=PYTHON_BUNDLE)
     parser.add_argument("--dotnet-bundle", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument("--baseline-dotnet-bundle", type=Path)
+    parser.add_argument("--pronunciation-dictionary", type=Path)
     parser.add_argument("--output", type=Path, default=RECORDINGS)
     parser.add_argument("--cpu-profile", choices=("default", "balanced", "low-impact", "performance"),
                         default="balanced")
     args = parser.parse_args()
+    if args.mode == "controls":
+        verify_controls(args.dotnet_bundle, args.output, args.cpu_profile)
+        return 0
     if args.mode == "samples":
-        generate(args.python_bundle, args.dotnet_bundle, args.output, args.cpu_profile)
+        generate(args.python_bundle, args.dotnet_bundle, args.output, args.cpu_profile,
+                 args.baseline_dotnet_bundle, args.pronunciation_dictionary)
     print(f"Verified {verify(args.output)} WAVs and both comparison pages.")
     return 0
 

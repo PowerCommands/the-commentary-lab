@@ -7,6 +7,7 @@ import csv
 import ctypes
 import json
 import os
+import shutil
 import subprocess
 import wave
 import zipfile
@@ -93,14 +94,17 @@ def _dotnet_protocol(client: RuntimeClient, ordinary: dict, wav: bytes) -> dict:
     return {"bounded_utf8_framing": True, "exact_phoneme_replay": True}
 
 
-def _exercise_worker(install: Path, cwd: Path, arguments: tuple[str, ...]) -> dict:
+def _exercise_worker(install: Path, cwd: Path, arguments: tuple[str, ...], dictionary: Path | None) -> dict:
     dotnet = (install / "CommentaryWorker.exe").is_file()
+    if dictionary:
+        arguments = (*arguments, "--pronunciation-dictionary", str(dictionary))
     with RuntimeClient(install, cwd=cwd, isolated=True, arguments=arguments) as client:
         client.expect("starting")
         _, ready = client.expect("ready")
         voices = client.send("voices")
         _, inventory = client.expect("voices", voices)
-        if len(inventory["voices"]) != 28:
+        expected_voices = sorted(path.stem for path in (install / "models/voices").glob("*.bin"))
+        if len(expected_voices) != 28 or sorted(inventory["voices"]) != expected_voices:
             raise ValueError("The installed voice catalogue is incomplete.")
         endpoints_at_ready = _network_endpoints(client) if dotnet else []
 
@@ -128,6 +132,13 @@ def _exercise_worker(install: Path, cwd: Path, arguments: tuple[str, ...]) -> di
         additional = {}
         if dotnet:
             additional = _dotnet_protocol(client, result, wav)
+            if dictionary:
+                _dictionary_checks(client)
+                additional["dictionary_precedence_and_accents"] = True
+                for voice in expected_voices:
+                    _, sample = client.synthesize(voice=voice, text="Ready.")
+                    _validate_wav(sample)
+                additional["verified_voice_wavs"] = len(expected_voices)
             native = _dotnet_modules(client, install)
             if endpoints_at_ready or _network_endpoints(client):
                 raise ValueError("The worker had a TCP or UDP endpoint during local validation.")
@@ -166,13 +177,63 @@ def _exercise_worker(install: Path, cwd: Path, arguments: tuple[str, ...]) -> di
                     raise ValueError(f"The worker did not report an app-local module for {dll}. {native}")
         return {
             "voices": len(inventory["voices"]), "protocol": ready["protocol"],
-            "completed": 6 if dotnet else 5, "invalid_voice": True, "failed_then_recovered": True,
+            "completed": (6 if dotnet else 5) + (4 + len(expected_voices) if dictionary else 0),
+            "invalid_voice": True, "failed_then_recovered": True,
             "readiness": True, "fifo_shutdown": True, "utf8_request": True,
             "wav_duration_seconds": duration, "app_local_modules": native, **additional,
         }
 
 
-def validate(archive: Path, arguments: tuple[str, ...] = ()) -> dict:
+def _dictionary_checks(client: RuntimeClient) -> None:
+    for voice, accent in (("am_michael", "wˈʊstɚ"), ("bm_george", "wˈʊstə")):
+        result, wav = client.synthesize(text="Nguyen met Siobhan in Worcester. Qzxwv and Zyvraq!",
+                                        voice=voice, include_phonemes=True)
+        actual = " ".join(result["phonemes"][0])
+        for expected in ("wˈɪn", "ʃəvˈɔn", accent, "kˈwɪks", "zˈɪvɹæk!"):
+            if expected not in actual:
+                raise ValueError(f"Dictionary or built-in pronunciation missing for {voice}.")
+        _validate_wav(wav)
+        result, _ = client.synthesize(text="[Nguyen](/həlˈO/).", voice=voice, include_phonemes=True)
+        if result["phonemes"] != [["həlˈO."]]:
+            raise ValueError("Inline pronunciation did not override the dictionary.")
+
+
+def _invalid_dictionaries(install: Path, cwd: Path, arguments: tuple[str, ...]) -> list[str]:
+    samples = {"missing": None, "malformed": b"[", "oversized": b" " * (256 * 1024 + 1),
+               "unsupported": '[{"text":"term","ipa":"☃"}]'.encode()}
+    for name, data in samples.items():
+        path = cwd / f"{name}.json"
+        if data is not None:
+            path.write_bytes(data)
+        with RuntimeClient(install, cwd=cwd, isolated=True,
+                           arguments=(*arguments, "--pronunciation-dictionary", str(path))) as client:
+            client.expect("starting")
+            _, error = client.expect("error")
+            if error["code"] != "invalid_configuration" or client.process.wait(timeout=20) != 1:
+                raise ValueError(f"Startup did not reject the {name} pronunciation dictionary.")
+    return list(samples)
+
+
+def _broken_response_pipe(install: Path, cwd: Path, arguments: tuple[str, ...]) -> int:
+    # A host that disconnects immediately must not leave the child running.
+    command = [str(install / "CommentaryWorker.exe"), *arguments]
+    with subprocess.Popen(command, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as child:
+        child.stdout.close()
+        try:
+            child.stdin.close()
+            status = child.wait(timeout=20)
+            # Windows console streams can discard a write to a closed pipe.
+            if status not in (0, 1):
+                raise ValueError(f"The disconnected worker exited with unexpected status {status}.")
+            return status
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+
+
+def validate(archive: Path, arguments: tuple[str, ...] = (), dictionary_source: Path | None = None) -> dict:
     """Run from outside the repository and prove that the install tree denies writes."""
     system = Path(os.environ["SystemRoot"]) / "System32"
     if any((system / name).is_file() for name in ("python.exe", "python3.exe", "py.exe")):
@@ -191,6 +252,12 @@ def validate(archive: Path, arguments: tuple[str, ...] = ()) -> dict:
         with zipfile.ZipFile(archive) as source:
             source.extractall(install)
         dotnet = (install / "CommentaryWorker.exe").is_file()
+        dictionary = None
+        if dictionary_source is not None:
+            if not dotnet:
+                raise ValueError("Dictionary validation requires the native .NET distribution.")
+            dictionary = cwd / "Custom pronunciations 日本語.json"
+            shutil.copyfile(dictionary_source, dictionary)
         # Generic W includes SYNCHRONIZE, which can also prevent read/execute opens.
         _acl(install, "/deny", f"*{sid}:(OI)(CI)(WD,AD,WEA,WA,DE,DC)")
         try:
@@ -202,7 +269,7 @@ def validate(archive: Path, arguments: tuple[str, ...] = ()) -> dict:
                 except PermissionError:
                     continue
                 raise ValueError("The install directory allowed writes during isolation validation.")
-            results = _exercise_worker(install, cwd, arguments)
+            results = _exercise_worker(install, cwd, arguments, dictionary)
             if dotnet:
                 file_count = verify_bundle(install)
             else:
@@ -231,6 +298,10 @@ def validate(archive: Path, arguments: tuple[str, ...] = ()) -> dict:
         isolation = ({"app_local_dotnet": True, "python_artifacts_absent": True,
                       "worker_network_endpoint_snapshots_clear": True, "clean_vm": False}
                      if dotnet else {"isolated_sys_path": True, "python_network_calls_blocked": True})
+        if dictionary:
+            results["invalid_dictionaries_rejected"] = _invalid_dictionaries(install, cwd, arguments)
+            results["broken_response_pipe_exited"] = True
+            results["broken_response_pipe_exit_status"] = _broken_response_pipe(install, cwd, arguments)
         return {
             **results, "missing_model_rejected": True, "corrupted_model_rejected": True,
             "read_only_install": True, "verified_distribution_files": file_count,
@@ -246,8 +317,9 @@ def main() -> int:
     parser.add_argument("--output", type=Path, default=Path("output/benchmarks/poc-03-isolation.json"))
     parser.add_argument("--worker-arg", action="append", default=[],
                         help="Forward one argument to the isolated worker.")
+    parser.add_argument("--pronunciation-dictionary", type=Path, help="Run POC 06 tests with the example dictionary.")
     args = parser.parse_args()
-    result = validate(args.archive, tuple(args.worker_arg))
+    result = validate(args.archive, tuple(args.worker_arg), args.pronunciation_dictionary)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     print(args.output)

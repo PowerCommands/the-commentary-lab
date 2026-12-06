@@ -29,3 +29,4 @@ Keep verified results, assumptions, and future plans clearly apart. Never includ
 | POC 03 – Standalone Runtime and Distribution | [POC-003-standalone-runtime-and-distribution.md](POC-003-standalone-runtime-and-distribution.md) |
 | POC 04 – Model Optimization and Runtime Performance | [POC-004-model-optimization-and-runtime-performance.md](POC-004-model-optimization-and-runtime-performance.md) |
 | POC 05 – Python-Free Native .NET Runtime | [POC-005-python-free-native-dotnet-runtime.md](POC-005-python-free-native-dotnet-runtime.md) |
+| POC 06 – Native Runtime Qualification and Release Readiness | [POC-006-native-runtime-qualification-and-release-readiness.md](POC-006-native-runtime-qualification-and-release-readiness.md) |

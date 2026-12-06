@@ -2,7 +2,7 @@
 
 A proof-of-concept project that tests how speech synthesis and AI can be combined to create a commentator, presenter, narrator, or similar spoken persona.
 
-> **Status: POC 05 – Python-Free Native .NET Runtime.** A self-contained Windows x64 .NET worker runs Kokoro FP32 and supports the existing host protocol. Review pronunciation differences and release gates before adoption. [Phase report](docs/phases/POC-005-python-free-native-dotnet-runtime.md).
+> **Status: POC 06 – Conditional go for technical integration.** The self-contained Windows x64 worker supports application pronunciation dictionaries and protocol v1. The ZIP is a local qualification candidate. See the [phase report](docs/phases/POC-006-native-runtime-qualification-and-release-readiness.md) for the measured results and remaining release gates.
 
 ## Objectives
 
@@ -47,6 +47,7 @@ The full development guidelines are in [AGENTS.md](AGENTS.md).
 | Runtime integration and distribution | POC 03 provides a local Windows x64 prototype and a C# integration example. |
 | Model optimization and runtime performance | POC 04 compares model precision, CPU scheduling, runtime footprint, and host coexistence. |
 | Python-free native runtime | POC 05 adds a .NET 10 Windows x64 worker and compares it with the Python FP32 reference. |
+| Native runtime qualification | POC 06 tests the native worker with pronunciation dictionaries, extended distribution checks, and an external host contract. |
 | Language models, dynamic text, commentary orchestration | Future research |
 
 ## Architecture vision
@@ -245,7 +246,7 @@ On a Windows system with only the extracted ZIP and [the PowerShell smoke test](
 Generate the listening comparison against the same-procedure POC 04 FP32 build, using its chosen directory as `$reference`. Open the blind page first for an unlabelled A/B review.
 
 ```powershell
-$reference = 'output/distribution/commentary-lab-win-x64-poc04'
+$reference = 'output/distribution/commentary-lab-win-x64-poc04-final'
 & $python -m scripts.dotnet_review samples --python-bundle $reference
 & $python -m scripts.dotnet_review verify
 Invoke-Item output/audio/poc-05/blind.html
@@ -253,7 +254,25 @@ Invoke-Item output/audio/poc-05/blind.html
 & $python -m scripts.runtime_stability --bundle $native --output output/benchmarks/poc-05/stability-balanced.json --worker-arg=--cpu-profile --worker-arg=balanced
 ```
 
-See the [phase report](docs/phases/POC-005-python-free-native-dotnet-runtime.md) and [third-party notices](THIRD_PARTY_NOTICES.md#poc-05-native-dotnet-runtime) for the adoption and redistribution gates.
+See the [phase report](docs/phases/POC-005-python-free-native-dotnet-runtime.md) and [third-party notices](THIRD_PARTY_NOTICES.md#poc-05-native-net-runtime) for the adoption and redistribution gates.
+
+## POC 06 native runtime qualification
+
+See the [Windows build and validation guide](docs/architecture/windows-distribution.md) for the candidate ZIP and a PowerShell-only clean-machine procedure. A host launches `CommentaryWorker.exe`, waits for `ready`, and streams protocol v1 JSON Lines over redirected pipes. Use an explicit `--cpu-profile balanced` for general-purpose integration. To give an installation its own English pronunciations, pass a local UTF-8 JSON file with `--pronunciation-dictionary`. See the [dictionary format](docs/architecture/runtime-protocol.md#application-pronunciation-dictionary) and [C# example](examples/runtime-csharp/README.md).
+
+```powershell
+$python = '.\.venv\Scripts\python.exe'
+$candidate = 'output/distribution/poc-06/commentary-lab-win-x64-dotnet'
+$baseline = 'output/distribution/poc-05-review/commentary-lab-win-x64-dotnet'
+$dictionary = 'examples/runtime-csharp/pronunciations.json'
+& $python -m scripts.validate_runtime --archive "$candidate.zip" --output output/benchmarks/poc-06/isolation.json --pronunciation-dictionary $dictionary --worker-arg=--cpu-profile --worker-arg=balanced
+& $python -m scripts.dotnet_review samples --dotnet-bundle $candidate --baseline-dotnet-bundle $baseline --pronunciation-dictionary $dictionary --output output/audio/poc-06
+& $python -m scripts.dotnet_review verify --output output/audio/poc-06
+& $python -m scripts.dotnet_review controls --dotnet-bundle $candidate --output output/audio/poc-06
+Invoke-Item output/audio/poc-06/blind.html
+```
+
+The identified page includes the Python reference, the POC 05 native worker, and the POC 06 candidate with exact-input and example dictionary tracks. The [release review](THIRD_PARTY_NOTICES.md#poc-06-redistribution-assessment) describes the commercial redistribution gates.
 
 ## Contributing
 

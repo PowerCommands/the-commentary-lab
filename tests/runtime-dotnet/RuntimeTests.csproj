@@ -13,6 +13,7 @@
     <Compile Include="../../src/runtime-dotnet/SpeechRequest.cs" Link="SpeechRequest.cs" />
     <Compile Include="../../src/runtime-dotnet/Worker.cs" Link="Worker.cs" />
     <Compile Include="../../src/runtime-dotnet/EnglishFrontend.cs" Link="EnglishFrontend.cs" />
+    <Compile Include="../../src/runtime-dotnet/PronunciationDictionary.cs" Link="PronunciationDictionary.cs" />
     <Compile Include="../../src/runtime-dotnet/SpeechRenderer.cs" Link="SpeechRenderer.cs" />
   </ItemGroup>
 </Project>

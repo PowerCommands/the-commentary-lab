@@ -1,6 +1,6 @@
 # Copyright 2027 PowerCommands
 # SPDX-License-Identifier: Apache-2.0
-"""Exercise a persistent standalone worker over 30 minutes and 500 requests."""
+"""Exercise a persistent standalone worker and record queue and process behavior."""
 
 import argparse
 import json
@@ -31,14 +31,16 @@ def _queued_controls(client: RuntimeClient) -> dict:
     speech = {"voice": VOICES[1], "text": PASSAGES["short"]}
     queued = [client.send("synthesize", **speech) for _ in range(4)]
     overflow = client.send("synthesize", **speech)
+    queued_sent = perf_counter()
     cancel_queued = client.send("cancel", target=queued[-1])
+    active_sent = perf_counter()
     cancel_active = client.send("cancel", target=long)
     for request in queued:
         client.expect("accepted", request)
     _, error = client.expect("error", overflow)
-    _, pending = client.expect("cancelling", cancel_queued)
-    client.expect("cancelled", queued[-1])
-    _, active = client.expect("cancelling", cancel_active)
+    queued_ack, pending = client.expect("cancelling", cancel_queued)
+    queued_done, _ = client.expect("cancelled", queued[-1])
+    active_ack, active = client.expect("cancelling", cancel_active)
     cancelled, _ = client.expect("cancelled", long)
     if (error["code"], pending["state"], active["state"]) != ("queue_full", "queued", "active"):
         raise ValueError("The worker did not report queue backpressure and both cancellation states.")
@@ -46,6 +48,8 @@ def _queued_controls(client: RuntimeClient) -> dict:
         client.expect("completed", request)
     return {"health_seconds": health_received - health_started,
             "controls_seconds": perf_counter() - started, "cancelled_at_seconds": cancelled - started,
+            "queued_ack_seconds": queued_ack - queued_sent, "queued_terminal_seconds": queued_done - queued_sent,
+            "active_ack_seconds": active_ack - active_sent, "active_terminal_seconds": cancelled - active_sent,
             "completed_fifo": 3,
             "queue_full": 1, "cancelled_queued": 1, "cancelled_active": 1}
 
@@ -104,6 +108,10 @@ def soak(bundle: Path, output: Path, seconds: int, requests: int, arguments: lis
                                         **process_counters(pid)})
             record["shutdown_seconds"] = client.shutdown()
             record["completed"] = True
+        except Exception as error:
+            if not record["failures"]:
+                record["failures"].append({"error": str(error)})
+            raise
         finally:
             record["elapsed_seconds"] = perf_counter() - started
             _save(output, record)

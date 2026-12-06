@@ -1,6 +1,8 @@
 // Copyright 2027 PowerCommands
 // SPDX-License-Identifier: Apache-2.0
 using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
 
 namespace CommentaryLab.Runtime;
 
@@ -70,7 +72,21 @@ internal static class Program
             {
                 engine = new Kokoro(assets, options);
                 loaded = timer.Elapsed.TotalSeconds;
-                frontend = new EnglishFrontend(engine.Vocabulary);
+                PronunciationDictionary dictionary;
+                try
+                {
+                    dictionary = PronunciationDictionary.Load(options.PronunciationDictionary, engine.Vocabulary);
+                }
+                catch (Exception error) when (options.PronunciationDictionary is not null &&
+                    error is IOException or InvalidDataException or UnauthorizedAccessException or
+                        JsonException or DecoderFallbackException or InvalidOperationException)
+                {
+                    Console.Error.WriteLine($"Invalid --pronunciation-dictionary file. {error.Message}");
+                    wire.Error(null, "invalid_configuration",
+                        "The configured pronunciation dictionary is missing, unreadable, or invalid.");
+                    return 1;
+                }
+                frontend = new EnglishFrontend(engine.Vocabulary, dictionary);
                 foreach (char accent in assets.Voices.Select(voice => voice[0]).Distinct())
                     frontend.Phonemize("Ready.", accent);
             }

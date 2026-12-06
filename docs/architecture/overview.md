@@ -1,6 +1,6 @@
 # Architecture Overview
 
-**Status:** Two persistent Windows x64 workers expose the local English synthesis path over one protocol. POC 05 adds a self-contained .NET FP32 candidate alongside the Python reference. The broader architecture below guides future phases.
+**Status:** Two persistent Windows x64 workers expose the local English synthesis path over protocol v1. POC 06 qualifies the self-contained .NET FP32 candidate against the Python and POC 05 references. The broader architecture below guides future phases.
 
 The CLI calls one Kokoro-specific implementation. Misaki converts text to phonemes, ONNX Runtime synthesizes a waveform per chunk, and the WAV writer exports the samples at 24 kHz. The evaluation script reuses the inference session to measure repeated synthesis. [POC 01 report](../phases/POC-001-local-speech-synthesis-with-kokoro-82m.md).
 
@@ -10,7 +10,7 @@ The [standalone worker](../../src/commentary_lab/worker.py) is a transport adapt
 
 Session configuration belongs to the Kokoro provider. The worker applies its CPU preset and explicit overrides when it creates the session. A local manifest must cover the selected graph, tokenizer, and served voices. Each experimental archive contains one graph and the shared English resources. The developer can keep a separate FP32 archive available to switch back. [Launch configuration](runtime-protocol.md#cpu-and-model-selection) and [POC 04 report](../phases/POC-004-model-optimization-and-runtime-performance.md).
 
-The [C# worker](../../src/runtime-dotnet/) uses the official ONNX Runtime .NET API for direct CPU inference. It loads the same FP32 graph, tokenizer and voice style rows as Python. The process uses uccharan's Kokoro frontend with embedded American and British dictionaries. Caller-supplied pronunciation overrides and expression settings pass through the same token and WAV assembly rules. For isolated inference comparisons, the worker can also accept exact Kokoro phoneme chunks. A self-contained .NET 10 folder carries the required native libraries and models. The host still needs only the transport and process lifecycle. See the [runtime protocol](runtime-protocol.md) and [POC 05 report](../phases/POC-005-python-free-native-dotnet-runtime.md).
+The [C# worker](../../src/runtime-dotnet/) uses the official ONNX Runtime .NET API for direct CPU inference. It loads the same FP32 graph, tokenizer and voice style rows as Python. The process uses uccharan's Kokoro frontend with embedded American and British dictionaries. Inline annotations, the optional application dictionary, and built-in corrections supply validated Kokoro phonemes before native inference. Overrides and expression settings share the same token and WAV assembly rules. For isolated inference comparisons, the worker can also accept exact Kokoro phoneme chunks. A self-contained .NET 10 folder carries the required native libraries and models. The host manages the pipes and process lifecycle. See the [runtime protocol](runtime-protocol.md), [distribution guide](windows-distribution.md), and [POC 06 report](../phases/POC-006-native-runtime-qualification-and-release-readiness.md).
 
 ## Goals
 

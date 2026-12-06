@@ -5,11 +5,12 @@ using Microsoft.ML.OnnxRuntime;
 
 namespace CommentaryLab.Runtime;
 
-internal sealed record LaunchOptions(string ModelDirectory, string Manifest, int IntraThreads,
+internal sealed record LaunchOptions(string ModelDirectory, string Manifest, string? PronunciationDictionary, int IntraThreads,
     int InterThreads, ExecutionMode Execution, GraphOptimizationLevel Graph, bool Spin)
 {
     public const string Usage = """
         Usage: CommentaryWorker [--model-dir DIR] [--manifest FILE] [--model model.onnx]
+               [--pronunciation-dictionary FILE]
                [--cpu-profile default|low-impact|balanced|performance]
                [--intra-threads N] [--inter-threads N] [--execution sequential|parallel]
                [--graph disabled|basic|extended|all] [--spin|--no-spin]
@@ -19,6 +20,7 @@ internal sealed record LaunchOptions(string ModelDirectory, string Manifest, int
     {
         string modelDirectory = Path.Combine(AppContext.BaseDirectory, "models");
         string manifest = Path.Combine(AppContext.BaseDirectory, "kokoro-sha256.txt");
+        string? dictionary = null;
         string preset = "default";
         int? intra = null;
         int inter = 0;
@@ -32,6 +34,11 @@ internal sealed record LaunchOptions(string ModelDirectory, string Manifest, int
             {
                 case "--model-dir": modelDirectory = Value(); break;
                 case "--manifest": manifest = Value(); break;
+                case "--pronunciation-dictionary":
+                    if (dictionary is not null)
+                        throw new ArgumentException("Supply at most one --pronunciation-dictionary file.");
+                    dictionary = Value();
+                    break;
                 case "--model":
                     if (Value() != "model.onnx")
                         throw new ArgumentException("The .NET worker supports only the FP32 model.onnx graph.");
@@ -79,6 +86,7 @@ internal sealed record LaunchOptions(string ModelDirectory, string Manifest, int
             _ => throw new ArgumentException("Select default, low-impact, balanced, or performance."),
         };
         return new LaunchOptions(Path.GetFullPath(modelDirectory), Path.GetFullPath(manifest),
+            dictionary is null ? null : Path.GetFullPath(dictionary),
             intra ?? presetThreads, inter, execution, graph, spin ?? (preset == "default"));
     }
 

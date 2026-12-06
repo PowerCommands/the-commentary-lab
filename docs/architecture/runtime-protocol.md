@@ -1,6 +1,6 @@
 # Standalone worker protocol v1
 
-Launch one child using absolute paths and an argument vector. Both Windows ZIPs include their application, runtime dependencies, and model resources. The current directory can be anywhere. Pass `--model-dir` to use a different local asset directory and `--manifest` to supply its checksum manifest.
+Launch one child using absolute paths and an argument vector. Both Windows ZIPs include their application, runtime dependencies, and model resources. The current directory can be anywhere. Pass `--model-dir` to use a different local asset directory and `--manifest` to supply its checksum manifest. See the [native installation layout](windows-distribution.md) and [C# example](../../examples/runtime-csharp/README.md).
 
 For the self-contained Windows x64 .NET worker:
 
@@ -17,6 +17,13 @@ For the Python worker:
 ## CPU and model selection
 
 Choose the CPU execution profile when the process starts. The default launch uses the original four intra-operation threads, sequential execution, full graph optimization, and thread spinning. Individual flags override the selected preset.
+
+| `--cpu-profile` | Intra-operation threads | Spinning | Typical use |
+|---|---:|---|---|
+| `default` | 4 | On | Existing installs using the original settings |
+| `balanced` | 2 | Off | General-purpose integration starting point |
+| `low-impact` | 1 | Off | Tight host CPU budget with room for higher synthesis latency |
+| `performance` | 4 | Off | Dedicated CPU headroom or offline generation |
 
 ```powershell
 & "$runtime/python/python.exe" -B "$runtime/worker.py" --cpu-profile balanced
@@ -55,6 +62,24 @@ Use one `text` string or a `segments` array of up to 32 entries. The voice is re
 
 Both workers accept literal pronunciation overrides using `[word](/IPA/)` with the Kokoro phone inventory. The .NET frontend handles ordinary text around each override as separate spans. This can change nearby pronunciation or punctuation compared with Misaki. The .NET worker rejects NUL in text because its frontend uses native UTF-8 strings. `include_phonemes` optionally returns the filtered provider chunks for each segment. Text and segment boundaries are caller-supplied. The preset changes rate and, where configured, fades.
 
+### Application pronunciation dictionary
+
+The native worker accepts an optional `--pronunciation-dictionary FILE` startup argument. Supply a trusted local UTF-8 JSON file. Use an absolute path or a path relative to the child's working directory. The worker reads it once before `ready`. Restart the child to change it. With the argument omitted, built-in corrections and the default frontend apply. An explicitly configured missing, unreadable, malformed, or invalid file emits `error` with `id: null` and `code: "invalid_configuration"`, then exits with status 1. Invalid launch arguments exit with status 2 and a stderr message.
+
+```json
+[
+  {"text":"Nguyen","ipa":"wˈɪn"},
+  {"text":"Worcester","en-us":"wˈʊstɚ","en-gb":"wˈʊstə"},
+  {"text":"Worcester Square","ipa":"wˈʊstə skwˈɛɹ"}
+]
+```
+
+Each entry requires `text` and at least one of `ipa` (shared), `en-us`, or `en-gb`. Voice prefixes `a` and `b` select the accent. The accent-specific value takes precedence over the shared value. A term with no applicable value for an accent falls through to another match or the frontend. Values use Kokoro's IPA-based vocabulary from `models/tokenizer.json`, including its model-specific symbols. Each value needs a letter and only supported characters. Use `include_phonemes` to inspect the result.
+
+Explicit inline annotations take precedence. In each remaining text span the worker scans left to right, trying the longest applicable application term, then a built-in term, then the native frontend. Matching uses complete tokens, Unicode NFC, ordinal case-insensitive comparison, and equivalent straight and curly apostrophes. Internal apostrophes and hyphens are part of words. Literal periods allow abbreviations. Whitespace between tokens can vary. Other punctuation forms a boundary. Adjacent words use the default frontend as separate spans, so listen for changes in nearby stress and timing. For ambiguous date strings, provide spoken dates such as `December sixth, twenty twenty-six` or `the sixth of December, twenty twenty-six`.
+
+The worker accepts up to 256 KiB with an optional UTF-8 BOM, 2,048 entries, 120 characters and 12 tokens per term, and 128 phoneme characters per value after trimming. It rejects duplicate normalized terms, duplicate fields, unknown fields, and malformed UTF-8 or JSON. Dictionary expansion is limited to 16,000 phoneme characters per segment. The repository and ZIP include an [example dictionary](../../examples/runtime-csharp/pronunciations.json) to opt into. The names have multiple regional and personal pronunciations. Set the variants appropriate to your application.
+
 For .NET inference diagnostics, put `phoneme_chunks` in place of `text` at the request or segment level. Each array takes one to 32 pre-segmented Kokoro strings with at most 400 supported phones per chunk and 4,000 characters for the whole request. Use ordinary `text` and `segments` for requests that need to run against both workers.
 
 A `completed` response includes `wav_base64` plus `voice`, `channels`, `sample_width` in bytes, `sample_rate`, `audio_seconds`, `segment_frames`, `pause_frames`, and `inference_chunks`. Decode Base64 to get a complete RIFF/WAVE byte buffer containing mono 24 kHz PCM16. For example, abbreviated here with the audio bytes elided:
@@ -67,4 +92,12 @@ A `completed` response includes `wav_base64` plus `voice`, `channels`, `sample_w
 
 There is one synthesis thread and a FIFO with up to four waiting jobs in addition to the active job. Queued cancellation removes the job immediately. Active cancellation is cooperative at chunk boundaries. A running native inference call finishes before the job stops. The cancelled job receives `cancelled` on its own ID, coordinated with result publication. Once the host sends `shutdown`, it should send no more requests and keep reading until `stopped`. Hosts should set operation deadlines and can terminate an unresponsive child after a graceful shutdown attempt.
 
-Error codes are `invalid_json`, `line_too_large`, `invalid_request`, `duplicate_id`, `queue_full`, `not_pending`, `invalid_text`, `synthesis_failed`, `asset_verification_failed`, and `initialization_failed`. Invalid JSON or uncorrelatable IDs return a null ID. `queue_full` is retryable. Other request-level errors leave the worker available for new work. The worker exposes no network listener.
+Error codes are `invalid_json`, `line_too_large`, `invalid_request`, `duplicate_id`, `queue_full`, `not_pending`, `invalid_text`, `synthesis_failed`, `asset_verification_failed`, `initialization_failed`, and `invalid_configuration` (.NET startup). Errors include a human-readable `message`. Invalid JSON or uncorrelatable IDs return a null ID. `queue_full` is retryable. Other request-level errors leave the worker available for new work. The worker exposes no network listener.
+
+## Host lifecycle and resource use
+
+- Start the worker asynchronously and continuously read stdout and stderr. Correlate replies by ID and serialize writes. Keep process startup, pipe reads, Base64 decoding, and WAV handling off the application's main and audio callback threads.
+- Keep one persistent worker and bound the application's own pending requests and audio buffers. Use the four waiting slots for brief bursts. Retire stale work or skip it before sending, and retry `queue_full` only if the request is still valuable. Keep control calls responsive by consuming large completed responses promptly.
+- Use separate deadlines for startup, per-job completion, and shutdown. Choose them with the launch and synthesis distributions on target hardware. Completion can include waiting behind up to four other jobs. A cancellation command and its target have different IDs. Its acknowledgment can arrive while a native inference call is still running.
+- On normal shutdown, stop submitting new jobs and drain through `stopped`. On deliberate stdin closure, keep draining stdout until the child exits. If the child exits unexpectedly or its pipe breaks, fail all outstanding requests. Its queue and process-local state are lost. Relaunch with the same trusted configuration only after the old process has exited, await a new `ready`, then rediscover voices. Retry only requests the host still wants and has yet to play.
+- Limit process restarts after repeated initialization failures and surface stderr to the host diagnostic channel. If both stdout and stderr are drained and the child still exceeds the shutdown deadline, terminate it and close the pipes. Each child owns its ONNX session and memory, so budget for additional CPU and working set before starting multiple workers.
