@@ -26,3 +26,4 @@ Keep verified results, assumptions, and future plans clearly apart. Never includ
 | POC 00 – Project Initialization | [POC-000-project-initialization.md](POC-000-project-initialization.md) |
 | POC 01 – Local Speech Synthesis with Kokoro-82M | [POC-001-local-speech-synthesis-with-kokoro-82m.md](POC-001-local-speech-synthesis-with-kokoro-82m.md) |
 | POC 02 – Voice Expression and Emotional Variation | [POC-002-voice-expression-and-emotional-variation.md](POC-002-voice-expression-and-emotional-variation.md) |
+| POC 03 – Standalone Runtime and Distribution | [POC-003-standalone-runtime-and-distribution.md](POC-003-standalone-runtime-and-distribution.md) |

@@ -2,7 +2,7 @@
 
 ## 1. Executive summary
 
-POC 02 investigates how text preparation, speech rate, and segment assembly change Kokoro-82M's delivery in commentary and presentation. The offline package verifies 28 matched primary takes and 76 diagnostics. Rates and explicit pauses changed timing repeatably. Capitalizing one test word left all four waveforms unchanged. Listening scores and voice selection are pending.
+POC 02 investigates how text preparation, speech rate, and segment assembly change Kokoro-82M's delivery in commentary and presentation. The offline package verifies 28 matched primary takes and 76 diagnostics. Rates and explicit pauses changed timing repeatably. Capitalizing one test word left all four waveforms unchanged. Qualitative human listening identified two primary voices for continued expressive work.
 
 ## 2. Initial state
 
@@ -115,6 +115,17 @@ The primary grid's duration in seconds was measured for every voice/profile pair
 | Disappointed | 7.075 | 8.050 | 7.100 | 7.900 |
 | Analytical | 9.700 | 10.700 | 9.525 | 10.375 |
 
+### Human listening observations
+
+The maintainer provided these qualitative observations after comparing delivery across the tested profiles. The phase record contains no numerical scores, playback setup, or per-take listener notes.
+
+| Voice | Listening observation | Decision |
+|---|---|---|
+| `am_michael` | Good expressive delivery | Retain as a primary voice |
+| `bm_george` | Good expressive delivery | Retain as a primary voice |
+| `bf_emma` | Suitable for further evaluation | Continue evaluation and development |
+| `af_heart` | Predominantly neutral delivery across the tested profiles | Deprioritize for expression experiments and retain as an available voice |
+
 ### Performance
 
 On the representative `af_heart` passage, a warm single call took 1.894 s at the median. Four flat-rate calls took 2.050 s, and the combined condition took 2.065 s. The first waveform inside the provider arrived at 0.680 s in the flat segmented case. Assembly stayed below 1 ms in the measured runs. The same-text POC 01 medium reference took 2.280 s in POC 02 versus 2.457 s in the earlier benchmark. Three fresh POC 02 processes recorded a 0.752 s median model initialization and a 974.85 MiB median peak working set across these cases. [Benchmark report and ranges](../benchmarks/2026-12-06-kokoro-expression-cpu.md).
@@ -158,8 +169,8 @@ runpy.run_module("scripts.evaluate_expression", run_name="__main__")
 
 ## 7. Outstanding questions
 
-Which voices carry the intended delivery in the matched scenarios? Where do independent segments interrupt the rhythm, and when does a deliberate pause improve the reading? Those questions remain for the listening review.
+Where do independent segments interrupt the rhythm, and when does a deliberate pause improve the reading? Which inputs best show the range of `bf_emma`?
 
 ## 8. Recommended next phase
 
-Complete the matched listening review before choosing default voices or expression settings for POC 03. Use the single-call and dynamic controls to decide where latency matters enough to justify explicit segment boundaries, then carry forward the same passages when comparing runtime integration options.
+Carry the same passages into POC 03. Prioritize `am_michael`, `bm_george`, and `bf_emma` in the listening comparison and retain `af_heart` for direct comparison with the CPU benchmark. Use the single-call and dynamic controls to decide where latency justifies explicit segment boundaries.

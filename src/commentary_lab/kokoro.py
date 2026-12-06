@@ -11,7 +11,7 @@ import wave
 from collections.abc import Iterator
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, BinaryIO
 
 if TYPE_CHECKING:
     import numpy as np
@@ -160,27 +160,34 @@ class Kokoro:
             yield waveform.reshape(-1)
 
 
-def write_wav(path: Path, chunks: Iterator[NDArray[np.float32]]) -> float:
-    """Write mono PCM16 at the native rate and return its duration in seconds."""
+def write_pcm_wav(target: BinaryIO, chunks: Iterator[NDArray[np.float32]]) -> float:
+    """Encode mono PCM16 at the native rate and return its duration in seconds."""
     import numpy as np
 
+    frames = 0
+    with wave.open(target, "wb") as wav:
+        wav.setparams((1, 2, SAMPLE_RATE, 0, "NONE", "not compressed"))
+        for samples in chunks:
+            if samples.size == 0 or not np.isfinite(samples).all():
+                raise KokoroError("Kokoro returned empty or non-finite audio.")
+            pcm = np.rint(samples * 32768).clip(-32768, 32767).astype("<i2")
+            wav.writeframesraw(pcm.tobytes())
+            frames += samples.size
+        if frames == 0:
+            raise KokoroError("Kokoro returned no audio frames.")
+    return frames / SAMPLE_RATE
+
+
+def write_wav(path: Path, chunks: Iterator[NDArray[np.float32]]) -> float:
+    """Atomically write mono PCM16 WAV and return its duration in seconds."""
     if path.suffix.lower() != ".wav":
         raise ValueError("The output path must end in .wav.")
     with NamedTemporaryFile(dir=path.parent, suffix=".part", delete=False) as target:
         temporary = Path(target.name)
-    frames = 0
     try:
-        with wave.open(str(temporary), "wb") as target:
-            target.setparams((1, 2, SAMPLE_RATE, 0, "NONE", "not compressed"))
-            for samples in chunks:
-                if samples.size == 0 or not np.isfinite(samples).all():
-                    raise KokoroError("Kokoro returned empty or non-finite audio.")
-                pcm = np.rint(samples * 32768).clip(-32768, 32767).astype("<i2")
-                target.writeframesraw(pcm.tobytes())
-                frames += samples.size
-        if frames == 0:
-            raise KokoroError("Kokoro returned no audio frames.")
+        with temporary.open("wb") as target:
+            duration = write_pcm_wav(target, chunks)
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
-    return frames / SAMPLE_RATE
+    return duration

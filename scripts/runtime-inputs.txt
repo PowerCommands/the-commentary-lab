@@ -1,0 +1,12 @@
+# SHA-256 filename URL
+608619f8619075629c9c69f361352a0da6ed7e62f83a0e19c63e0ea32eb7629d python-3.10.11-embed-amd64.zip https://www.python.org/ftp/python/3.10.11/python-3.10.11-embed-amd64.zip
+cc0ff0eb1dc3f5188ae6300faef32bf5beeba4bdd6e8e445a9184072096b713b vc_redist.x64.exe https://download.visualstudio.microsoft.com/download/pr/e9604e21-4b79-4096-a4b3-1b63d4b55b4d/CC0FF0EB1DC3F5188AE6300FAEF32BF5BEEBA4BDD6E8E445A9184072096B713B/VC_redist.x64.exe
+1932429db727d4bff3deed6b34cfc05df17794f4a52eeb26cf8928f7c1a0fb85 en_core_web_sm-3.8.0-py3-none-any.whl https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
+b8fd888b4782f4d4ae85e2f1587cafd727037f4f138f72429ef1bd5908c0e9d8 kokoro-onnx-model-card.md https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/raw/1939ad2a8e416c0acfeecc08a694d14ef25f2231/README.md
+91dcabced89db6f109b8786642f50402d3ee87450e8189589b6f85520e7f4d78 kokoro-original-model-card.md https://huggingface.co/hexgrad/Kokoro-82M/raw/f3ff3571791e39611d31c381e3a41a3af07b4987/README.md
+ec7e4941ad7e194af61e3455928528a9ff5360c7c505e412efab27d6a69ea106 kokoro-voices.md https://huggingface.co/hexgrad/Kokoro-82M/raw/f3ff3571791e39611d31c381e3a41a3af07b4987/VOICES.md
+cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30 flatbuffers-LICENSE.txt https://raw.githubusercontent.com/google/flatbuffers/v25.12.19/LICENSE
+cefd0eca11b2a37a3aee776544d4f4ae913f02688135b5556b8788dfa474afc4 tqdm-4.70.1.tar.gz https://files.pythonhosted.org/packages/0d/ea/b2a5bd54b28a324dae8211928b2d730b6547500342c7e6c6dea08bd0a485/tqdm-4.70.1.tar.gz
+af1cb240a8133f105aa52684a3a3258339d7f2fd0bd4e2812698ff5cf5588c4e certifi-2026.11.20.tar.gz https://files.pythonhosted.org/packages/51/33/4cd27639502f010084bcef7a2036391dd637439901341ce1a530f36f6e51/certifi-2026.11.20.tar.gz
+b066ec18e56b6616a3b38086b5747daafbaa8868b226a36127e0451c0cf379c6 num2words-0.5.14.tar.gz https://files.pythonhosted.org/packages/f6/58/ad645bd38b4b648eb2fc2ba1b909398e54eb0cbb6a7dbd2b4953e38c9621/num2words-0.5.14.tar.gz
+49b3a825280bd66b3aa83585ef59c4a8c82f2c8a522dbe754a8bc8d08c85c491 docopt-0.6.2.tar.gz https://files.pythonhosted.org/packages/a2/55/8f8cab2afd404cf578136ef2cc5dfb50baa1761b68c9da1fb1e4eed343c9/docopt-0.6.2.tar.gz

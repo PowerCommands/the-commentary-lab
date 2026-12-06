@@ -1,10 +1,12 @@
 # Architecture Overview
 
-**Status:** POC 02 adds configurable delivery and explicit speech-segment assembly to the POC 01 local English synthesis path. The broader architecture below guides future phases.
+**Status:** POC 03 packages the local English synthesis path as a persistent Windows x64 worker. The broader architecture below guides future phases.
 
 The CLI calls one Kokoro-specific implementation. Misaki converts text to phonemes, ONNX Runtime synthesizes a waveform per chunk, and the WAV writer exports the samples at 24 kHz. The evaluation script reuses the inference session to measure repeated synthesis. [POC 01 report](../phases/POC-001-local-speech-synthesis-with-kokoro-82m.md).
 
 The [expression module](../../src/commentary_lab/expression.py) accepts text or explicit segments, a caller-selected voice, and a named or custom rate and fade configuration. Each segment uses the same Kokoro synthesis entry point and can override the rate. The module joins speech with exact sample-count silence and short edge fades where configured. It preserves 24 kHz mono. The [POC 02 corpus](../../scripts/expression_cases.py) supplies its own wording, pronunciation annotations, and segment boundaries. The profile names describe intended delivery. Kokoro receives text, voice, and speed. [POC 02 report](../phases/POC-002-voice-expression-and-emotional-variation.md).
+
+The [standalone worker](../../src/commentary_lab/worker.py) is a transport adapter. It verifies the local assets and holds one CPU session across requests. Its reader handles structured commands and a bounded FIFO feeds one synthesis thread. [Runtime request handling](../../src/commentary_lab/runtime.py) validates delivery settings and calls the same expression renderer and WAV encoder as the library and CLI. Hosts receive complete WAV bytes over private process pipes and can use the provider timings to distinguish first waveform from playable audio. See the [protocol](runtime-protocol.md) and [POC 03 report](../phases/POC-003-standalone-runtime-and-distribution.md).
 
 ## Goals
 
@@ -129,7 +131,7 @@ Measure each stage reproducibly.
 
 Let other applications use the system without coupling it to them.
 
-- Options to evaluate: a Python library API, a command-line interface, a local service (HTTP, WebSocket, or other inter-process communication), and native integration, for example running the ONNX model directly from C#/.NET (POC 03).
+- Implemented entry points include the Python API, the command-line interface, and the standalone worker's JSON Lines adapter. A [C# example](../../examples/runtime-csharp/Program.cs) launches the worker and reads speech asynchronously.
 - Every integration is an adapter at the edge of the system.
 - Licensing: the project is licensed under Apache-2.0, which allows embedding in other applications, including proprietary ones, under its conditions. Third-party components such as engines, phonemizers, runtimes, model weights, and voices carry their own terms, which can restrict how a combined distribution is licensed or used. These terms must be evaluated together with the technical options in POC 03.
 
@@ -146,7 +148,7 @@ Let other applications use the system without coupling it to them.
 - Whether to stream audio and at what granularity.
 - Which configuration format to use (TOML would be available from the standard library on Python 3.11 and later).
 - How providers are discovered: explicit registration or package entry points. Decide when there are two or more providers.
-- How to run without a Python runtime for native integration (POC 03).
+- What a native English frontend would need to preserve pronunciation and prosody parity.
 
 ## Decision records
 

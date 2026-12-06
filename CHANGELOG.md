@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- POC 03 – Windows x64 standalone worker and ZIP build, asynchronous JSON Lines integration, a C# example, performance measurements, and a matched listening comparison.
 - POC 02 – Configurable delivery and segmented pacing, an offline listening review with four voices across seven profiles, matched diagnostics, and CPU performance measurements.
 - POC 01 – Local English Kokoro-82M WAV synthesis, voice and speed controls, verification of model downloads, listening-sample generation, and performance benchmarks.
 - POC 00 – Project Initialization:
@@ -22,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Recorded qualitative POC 02 listening observations for the four evaluated voices.
 - License changed from the GNU General Public License v3.0 to the Apache License, Version 2.0. `LICENSE` now contains the unmodified Apache-2.0 text.
 - `.gitignore`: added rules for Python development, virtual environments, secrets, machine-specific configuration, model weights, generated audio, local output, temporary files, and logs. The existing Visual Studio rules are kept.
 - `README.md`: replaced the initial placeholder with a full project description.

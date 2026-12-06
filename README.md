@@ -43,8 +43,8 @@ The full development guidelines are in [AGENTS.md](AGENTS.md).
 |---|---|
 | Repository structure, development guidelines, licensing | Implemented (POC 00) |
 | Local speech synthesis with Kokoro-82M and ONNX Runtime | Implemented (POC 01) |
-| Voice quality and speech characteristics evaluation | Matched profile and diagnostic samples generated (POC 02). Human listening review pending. |
-| Runtime integration and distribution (native, C#) | Planned (POC 03) |
+| Voice quality and speech characteristics evaluation | POC 02 generated matched takes and recorded human voice observations. |
+| Runtime integration and distribution | POC 03 provides a local Windows x64 prototype and a C# integration example. |
 | Language models, dynamic text, commentary orchestration | Future research |
 
 ## Architecture vision
@@ -111,9 +111,9 @@ Evaluate local English speech synthesis using Kokoro-82M and ONNX Runtime throug
 
 Compare punctuation, speech rate, pronunciation, and segmented pacing through matched commentary and presentation samples. See the [phase report](docs/phases/POC-002-voice-expression-and-emotional-variation.md).
 
-### POC 03 – Runtime Integration and Distribution
+### POC 03 – Standalone Runtime and Distribution
 
-Investigate deployment options, native integration, C# interoperability, and execution without a Python runtime.
+Run a persistent local worker from a Windows x64 ZIP containing its private interpreter, dependencies and speech assets. See the [phase report](docs/phases/POC-003-standalone-runtime-and-distribution.md).
 
 ### Future research
 
@@ -162,7 +162,39 @@ With the CPU environment and the same local assets, generate and verify the revi
 Invoke-Item output/audio/poc-02/index.html
 ```
 
-The page opens from disk and plays the 28 primary takes and 76 matched diagnostics. `guide.json` in the same folder records each passage, exact inputs, speech rates, pauses, relative audio paths, and waveform measurements. The profiles are experimental presets for delivery. Human listening is needed to rate emotional credibility and voice suitability.
+The page opens from disk and plays the 28 primary takes and 76 matched diagnostics. `guide.json` records each passage, synthesis settings, audio paths, and measurements. Human listening identified `am_michael` and `bm_george` as primary candidates for expressive delivery. `bf_emma` remains a candidate for further evaluation, and `af_heart` remains available for neutral delivery and comparisons. See the [qualitative observations](docs/phases/POC-002-voice-expression-and-emotional-variation.md#human-listening-observations).
+
+## POC 03 standalone worker
+
+The Windows x64 ZIP contains a private CPython interpreter, CPU ONNX Runtime, the English frontend, and all 28 verified Kokoro voice packs. A consuming application launches one worker and exchanges JSON Lines over redirected pipes. Each successful synthesis response carries a complete 24 kHz mono PCM16 WAV. See the [protocol](docs/architecture/runtime-protocol.md) for request examples and the queue and cancellation rules.
+
+From the repository root, use the [CPU development environment and local models](#getting-started). Build input fetches are explicit. The build and all runtime operations use local files.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip check
+.\.venv\Scripts\python.exe scripts/download_kokoro.py --verify-only
+.\.venv\Scripts\python.exe -m scripts.build_runtime fetch
+.\.venv\Scripts\python.exe -m scripts.build_runtime build
+.\.venv\Scripts\python.exe -m scripts.build_runtime verify
+```
+
+The build produces `output/distribution/commentary-lab-win-x64-poc03.zip` and the corresponding extracted directory. Use a fresh `--output` path to build a second copy. Extract the ZIP anywhere on the target machine. The worker needs no system Python, .NET, package manager or API credentials. The C# example requires a .NET 8 SDK on the developer machine.
+
+```powershell
+$runtime = (Resolve-Path output/distribution/commentary-lab-win-x64-poc03).Path
+@'
+{"id":"voices","op":"voices"}
+{"id":"stop","op":"shutdown"}
+'@ | & "$runtime/python/python.exe" -B "$runtime/worker.py"
+dotnet run --project examples/runtime-csharp/RuntimeExample.csproj -- $runtime output/audio/poc-03-csharp.wav
+.\.venv\Scripts\python.exe -m scripts.validate_runtime
+.\.venv\Scripts\python.exe -m scripts.benchmark_runtime --output output/benchmarks/poc-03-runtime.json
+.\.venv\Scripts\python.exe -m scripts.runtime_regression samples
+.\.venv\Scripts\python.exe -m scripts.runtime_regression verify
+Invoke-Item output/audio/poc-03/index.html
+```
+
+Generate and verify the POC 02 listening package first to supply the comparison reference. See the [phase report](docs/phases/POC-003-standalone-runtime-and-distribution.md) for validation scope and the [third-party notices](THIRD_PARTY_NOTICES.md#poc-03-local-distribution) for redistribution questions still open before public release.
 
 ## Contributing
 

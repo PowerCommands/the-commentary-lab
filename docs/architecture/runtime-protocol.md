@@ -1,0 +1,46 @@
+# Standalone worker protocol v1
+
+Launch one child using absolute paths and an argument vector. The Windows ZIP includes its own interpreter, application, dependencies, and model resources. The current directory can be anywhere. Pass `--model-dir` to use a different local asset directory and `--manifest` to supply its checksum manifest.
+
+```powershell
+& "$runtime/python/python.exe" -B "$runtime/worker.py"
+```
+
+Pipe stdin and stdout. Drain stderr separately for diagnostics. Send one UTF-8 JSON object per line, terminated by LF or CRLF. Responses are UTF-8 JSON objects, with LF delimiters and escaped non-ASCII characters. The worker sends `starting` immediately, then `ready` after verification, CPU model load, and English frontend preparation. An integrity or initialization error has a null ID and is followed by exit status 1. Wait for readiness before issuing commands. Protocol and runtime versions are separate fields.
+
+```json
+{"event":"starting","id":null,"version":"0.1.0.dev0","protocol":1}
+{"event":"ready","id":null,"version":"0.1.0.dev0","protocol":1,"sample_rate":24000,"queue_capacity":4,"asset_verification_seconds":0.3,"model_load_seconds":0.8,"language_init_seconds":1.5}
+```
+
+Use a unique `id` per command, with 1–64 ASCII letters, digits, dots, underscores or hyphens. Responses echo the command ID. Correlate by ID because control replies can arrive while a different synthesis request is running. Hosts should use one writer and continuously read both child output streams. An ID that is already queued or active yields a null-ID `duplicate_id` error so the original request retains its terminal response.
+
+| Request | Response |
+|---|---|
+| `{"id":"h1","op":"health"}` | `health` includes `ready`, `active`, `queued`, `queue_capacity`, `version` and `protocol`. |
+| `{"id":"v1","op":"voices"}` | `voices` includes the installed English voice IDs and all profile names. |
+| `{"id":"say1","op":"synthesize","voice":"bm_george","text":"Welcome to the lab.","profile":"conversational","speed":1.05}` | `accepted` followed by exactly one `completed`, `cancelled`, or `error` while the pipe remains available. Validation and queue rejections send only `error`. |
+| `{"id":"c1","op":"cancel","target":"say1"}` | `cancelling` echoes `target` and its previous state, or `error` with `not_pending` if it already completed or was never queued. |
+| `{"id":"s1","op":"shutdown"}` | `shutting_down`, then `stopped` after earlier requests reach their terminal states. The process exits with status 0. Closing stdin also drains accepted work and exits. |
+
+Use one `text` string or a `segments` array of up to 32 entries. The voice is required. `profile` defaults to `neutral`. Available presets are `neutral`, `conversational`, `excited`, `dramatic`, `urgent`, `disappointed`, and `analytical`. Optional top-level `speed` and `fade_ms` override the named preset. Segment speed can override that default. Rate spans 0.5–2.0, fades span 0–100 ms, and segment pauses span 0–10,000 ms. Pauses and fades use integer milliseconds. A trailing pause is invalid. The request limits are 4,000 Unicode code points of text and 64 KiB per JSON line including its terminator.
+
+```json
+{"id":"say2","op":"synthesize","voice":"am_michael","profile":"dramatic","segments":[{"text":"Our next guest is [Siobhan](/ʃəvˈɔn/).","pause_after_ms":550},{"text":"Please welcome her.","speed":1.04}],"include_phonemes":true}
+{"event":"accepted","id":"say2"}
+{"event":"error","id":"bad1","code":"invalid_request","message":"Select an installed voice from the voices response."}
+```
+
+Use Misaki's `[word](/IPA/)` syntax for pronunciation overrides. `include_phonemes` optionally returns the filtered provider chunks for each segment. Use the Kokoro-supported phone inventory. Text and segment boundaries are caller-supplied. The preset changes rate and, where configured, fades.
+
+A `completed` response includes `wav_base64` plus `voice`, `channels`, `sample_width` in bytes, `sample_rate`, `audio_seconds`, `segment_frames`, `pause_frames`, and `inference_chunks`. Decode Base64 to get a complete RIFF/WAVE byte buffer containing mono 24 kHz PCM16. For example, abbreviated here with the audio bytes elided:
+
+```json
+{"event":"completed","id":"say2","voice":"am_michael","channels":1,"sample_width":2,"sample_rate":24000,"audio_seconds":3.55,"segment_frames":[36000,36000],"pause_frames":[13200],"inference_chunks":2,"first_waveform_seconds":0.4,"render_seconds":0.8,"wav_ready_seconds":0.81,"wav_base64":"<base64 WAV>"}
+```
+
+`first_waveform_seconds` measures when the first ONNX chunk returned, relative to the start of background work. `render_seconds` ends at completed float assembly, and `wav_ready_seconds` includes PCM encoding. From the host's perspective the complete result first becomes playable after transfer and decoding.
+
+There is one synthesis thread and a FIFO with up to four waiting jobs in addition to the active job. Queued cancellation removes the job immediately. Active cancellation is cooperative at chunk boundaries. A running native inference call finishes before the job stops. The cancelled job receives `cancelled` on its own ID, coordinated with result publication. Once the host sends `shutdown`, it should send no more requests and keep reading until `stopped`. Hosts should set operation deadlines and can terminate an unresponsive child after a graceful shutdown attempt.
+
+Error codes are `invalid_json`, `line_too_large`, `invalid_request`, `duplicate_id`, `queue_full`, `not_pending`, `invalid_text`, `synthesis_failed`, `asset_verification_failed`, and `initialization_failed`. Invalid JSON or uncorrelatable IDs return a null ID. `queue_full` is retryable. Other request-level errors leave the worker available for new work. The worker exposes no network listener.
