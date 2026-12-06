@@ -424,3 +424,118 @@ FodyWeavers.xsd
 
 # Official VS Code C# Dev Kit Extension exclusion
 #*.lscache
+
+##############################################################################
+## The Commentary Lab: project-specific rules
+##
+## Everything above this block is GitHub's Visual Studio template and is kept
+## for future C#/.NET integration work. The rules below cover Python
+## development, model weights, generated audio, secrets, and local output.
+##############################################################################
+
+# --- Python: bytecode, caches, and build artifacts --------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.pyd
+build/
+dist/
+wheels/
+sdist/
+*.egg-info/
+*.egg
+.eggs/
+pip-wheel-metadata/
+__pypackages__/
+
+# --- Python: virtual environments ------------------------------------------
+.venv/
+venv/
+env/
+ENV/
+.conda/
+.pdm-python
+
+# --- Python: test, lint, type-check, and coverage caches --------------------
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.pytype/
+.pyre/
+.hypothesis/
+.tox/
+.nox/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+.benchmarks/
+.ipynb_checkpoints/
+
+# --- IDE and OS local files -------------------------------------------------
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# --- Secrets and environment files -----------------------------------------
+# Commit only .env.example, with placeholder values.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials.json
+secrets.toml
+
+# --- Machine-specific configuration ----------------------------------------
+*.local.toml
+*.local.json
+*.local.yaml
+*.local.yml
+.claude/settings.local.json
+CLAUDE.local.md
+
+# --- Model weights, voice embeddings, and tensors ---------------------------
+# Models are downloaded locally and never committed. See models/README.md.
+models/*
+!models/README.md
+*.onnx
+*.ort
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.gguf
+*.ggml
+*.h5
+*.tflite
+*.bin
+*.npy
+*.npz
+.cache/
+
+# --- Generated audio --------------------------------------------------------
+# Curated samples approved for publication may be added deliberately with
+# `git add -f` after license review. See CONTRIBUTING.md.
+*.wav
+*.mp3
+*.flac
+*.ogg
+*.opus
+*.m4a
+*.aac
+
+# --- Generated output and local benchmark results ---------------------------
+# Curated benchmark reports belong in docs/benchmarks/, which is tracked.
+output/*
+!output/README.md
+
+# --- Temporary files and logs -----------------------------------------------
+tmp/
+temp/
+*.bak
+*.log

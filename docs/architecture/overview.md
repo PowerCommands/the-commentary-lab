@@ -1,0 +1,149 @@
+# Architecture Overview
+
+**Status:** Concept. Nothing described in this document is implemented yet. The components below are architectural ideas that guide future phases, not requirements for any particular phase. Each phase decides what to build, based on evidence, and updates this document.
+
+## Goals
+
+The architecture should make it possible to:
+
+- Turn text, structured data, or events into spoken audio.
+- Replace speech synthesis engines and language models without changes to the rest of the system.
+- Run fully local and offline, on CPU, with GPU acceleration and external services as options.
+- Measure every stage separately, so that decisions are based on data.
+- Connect to any external application through adapters, without coupling the core to one of them.
+
+## Design principles
+
+- **Layering.** A small core defines the shared concepts. Providers and integrations depend on the core, never the reverse.
+- **Narrow interfaces.** Each provider exposes the minimum surface needed. Engine-specific details stay inside the provider.
+- **Abstractions follow evidence.** A shared interface is introduced when a second implementation exists or the current phase requires interchangeability. No speculative plugin frameworks.
+- **Separable stages.** Text generation, speech synthesis, audio processing, and output can be used, tested, and benchmarked on their own.
+- **No hidden side effects.** No model loading, device access, or network access at import time. Downloads are explicit user actions.
+- **Configuration-driven.** Voices, models, paths, and hardware choices come from configuration, not from code.
+
+## Conceptual data flow
+
+```mermaid
+flowchart LR
+    SRC["Data or event source"] --> ADP["Integration adapter"]
+    ADP --> ORC["Commentary orchestration"]
+    ORC --> TPL["Text template engine"]
+    ORC --> LLM["Language model provider"]
+    PRS["Voice and personality configuration"] --> ORC
+    ORC --> TTS["Speech synthesis provider"]
+    TTS <--> CCH["Cache"]
+    TTS --> AUD["Audio processing"]
+    AUD --> OUT["Playback and export"]
+    BEN["Performance benchmarking"] -.-> TTS
+    BEN -.-> LLM
+```
+
+1. An external application or data source emits events or data.
+2. An integration adapter translates them into the project's own event format.
+3. The orchestration layer decides whether, what, and when to speak.
+4. Text comes from the template engine, a language model, or both.
+5. The voice and personality configuration selects the voice, speech parameters, and style.
+6. A speech synthesis provider produces audio, using the cache where possible.
+7. Audio processing prepares the audio, which is then played back or exported.
+
+## Components
+
+### Speech synthesis providers
+
+Convert text into audio using a specific engine.
+
+- Responsibilities: load the model, list voices, synthesize text into audio samples with a known sample rate, and report capabilities (languages, voices, streaming, phoneme or SSML input).
+- Possible interface: a synthesis call that takes text, a voice, and options and returns audio plus metadata. An optional streaming variant returns audio chunks as they are produced.
+- First candidate: Kokoro-82M on ONNX Runtime (POC 01). Alternative engines are a future research topic.
+- Hardware: CPU by default. GPU execution providers are optional and selected through configuration.
+- Open questions: the audio representation (raw float samples or encoded bytes), sentence- or chunk-level streaming, and how text normalization (numbers, names, abbreviations) is divided between the provider and the shared code.
+
+### Language model providers
+
+Generate or rewrite commentary text.
+
+- Responsibilities: produce text from a prompt and context, within length and latency limits.
+- Variants: local models (preferred) and remote services through optional, opt-in providers.
+- Concerns: latency, reproducibility (seeds, temperature), output length control, and safe handling of untrusted output.
+- Open questions: which local runtimes and model sizes are practical on CPU, and how to bound latency for real-time commentary.
+
+### Text template engine
+
+Produce deterministic text from templates and data.
+
+- Responsibilities: fill templates with data values, choose among variants to avoid repetition (with a reproducible seed), and format numbers, times, and names for speech.
+- Rationale: templates are fast, predictable, and offline, and they serve as the baseline that language-model output is compared against.
+- Open question: whether the standard library is sufficient or a template library is justified.
+
+### Commentary orchestration
+
+Decide what to say and when.
+
+- Responsibilities: receive events, prioritize them, and remove duplicates; limit the speaking rate; decide when to interrupt or drop speech; choose between template and language-model text; and keep within a latency budget.
+- This is where the "commentator" behavior lives. It must stay independent of any specific application's event model.
+- Open questions: the event schema, queueing and interruption policy, and whether the API is synchronous, asynchronous, or event-loop-based.
+
+### Voice and personality configuration
+
+Describe how a persona sounds and speaks.
+
+- Contents: the voice per engine, speed, and other speech parameters; vocabulary and tone; template sets; and language-model instructions.
+- Format: declarative configuration files. The format is to be decided.
+- Engine-agnostic profiles map onto engine-specific settings, so a persona can be moved to another engine.
+
+### Audio processing
+
+Prepare synthesized audio for output.
+
+- Possible operations: resampling, loudness normalization, silence trimming, concatenation, crossfades, and format conversion.
+- These are added only when an experiment shows that they are needed.
+
+### Audio playback and export
+
+Deliver audio to listeners or files.
+
+- Playback: real-time output to an audio device, through an optional dependency.
+- Export: writing files (WAV first) for evaluation and publication.
+- Streaming: handing audio to another process or application (see External application integration).
+
+### Caching
+
+Avoid synthesizing the same audio twice.
+
+- Cache key: derived from the text, voice, engine, model revision, and synthesis parameters, so that a model update invalidates old entries.
+- Uses: repeated phrases, pre-rendered template variants, and lower latency for common lines.
+- Storage: local and never committed (`output/` or a user cache directory).
+
+### Performance benchmarking
+
+Measure each stage reproducibly.
+
+- Metrics: model load time, time to first audio, total synthesis time, real-time factor, and peak memory, plus language-model latency when that component exists.
+- Each run records its environment and configuration. Requirements are in [AGENTS.md](../../AGENTS.md#11-performance-measurement-and-reproducibility) and [docs/benchmarks/README.md](../benchmarks/README.md).
+
+### External application integration
+
+Let other applications use the system without coupling it to them.
+
+- Options to evaluate: a Python library API, a command-line interface, a local service (HTTP, WebSocket, or other inter-process communication), and native integration, for example running the ONNX model directly from C#/.NET (POC 03).
+- Every integration is an adapter at the edge of the system.
+- Licensing: the project is licensed under Apache-2.0, which allows embedding in other applications, including proprietary ones, under its conditions. Third-party components such as engines, phonemizers, runtimes, model weights, and voices carry their own terms, which can restrict how a combined distribution is licensed or used. These terms must be evaluated together with the technical options in POC 03.
+
+## Cross-cutting concerns
+
+- **Configuration:** one consistent mechanism for files, environment variables, and arguments.
+- **Errors and logging:** specific exceptions with actionable English messages, and standard logging without secrets.
+- **Threading and concurrency:** synthesis can be slow, so the orchestration model must keep the caller responsive.
+- **Testing:** every component is testable offline, on CPU, and without model weights, using test doubles for providers.
+
+## Open architectural questions
+
+- Which audio representation and sample-rate policy to use across providers.
+- Whether to stream audio and at what granularity.
+- Which configuration format to use (TOML would be available from the standard library on Python 3.11 and later).
+- How providers are discovered: explicit registration or package entry points. Decide when there are two or more providers.
+- How to run without a Python runtime for native integration (POC 03).
+
+## Decision records
+
+Significant architectural decisions should be recorded as short documents in this directory, named `NNNN-short-title.md`. Each describes the context, the decision, the alternatives considered, and the consequences. None have been made yet.

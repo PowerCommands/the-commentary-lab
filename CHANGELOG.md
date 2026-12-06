@@ -1,0 +1,25 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The project has no releases yet. A versioning scheme will be chosen when the first release is prepared.
+
+## [Unreleased]
+
+### Added
+
+- POC 00 – Project Initialization:
+  - Development guidelines for AI coding agents in `AGENTS.md`, imported by `CLAUDE.md`.
+  - Project documentation: `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `THIRD_PARTY_NOTICES.md`, and this changelog.
+  - `NOTICE` file with the copyright notice "Copyright 2027 PowerCommands".
+  - Architecture vision in `docs/architecture/overview.md`.
+  - Conventions for research notes, benchmark reports, and phase reports under `docs/`.
+  - Repository structure: `docs/`, `src/`, `tests/`, `scripts/`, `examples/`, `models/`, `output/`.
+  - `.editorconfig` and `.gitattributes` for consistent formatting and line endings.
+  - Phase report: `docs/phases/POC-000-project-initialization.md`.
+
+### Changed
+
+- License changed from the GNU General Public License v3.0 to the Apache License, Version 2.0. `LICENSE` now contains the unmodified Apache-2.0 text.
+- `.gitignore`: added rules for Python development, virtual environments, secrets, machine-specific configuration, model weights, generated audio, local output, temporary files, and logs. The existing Visual Studio rules are kept.
+- `README.md`: replaced the initial placeholder with a full project description.
