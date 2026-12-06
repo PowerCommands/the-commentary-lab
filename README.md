@@ -2,7 +2,7 @@
 
 A proof-of-concept project that tests how speech synthesis and AI can be combined to create a commentator, presenter, narrator, or similar spoken persona.
 
-> **Status: POC 00 – Project Initialization.** The repository structure, guidelines, and licensing are in place. No speech synthesis, language model, or application functionality has been implemented yet. Everything this README describes as *planned* is a goal, not a feature.
+> **Status: POC 01 – Local Speech Synthesis with Kokoro-82M.** The local command-line application synthesizes English text to WAV. See the [phase report](docs/phases/POC-001-local-speech-synthesis-with-kokoro-82m.md) for measurements and listening samples.
 
 ## Objectives
 
@@ -42,9 +42,8 @@ The full development guidelines are in [AGENTS.md](AGENTS.md).
 | Area | Status |
 |---|---|
 | Repository structure, development guidelines, licensing | Implemented (POC 00) |
-| Local speech synthesis with Kokoro-82M and ONNX Runtime | Planned (POC 01) |
-| Graphical test application for speech synthesis | Planned (POC 01) |
-| Voice quality and speech characteristics evaluation | Planned (POC 02) |
+| Local speech synthesis with Kokoro-82M and ONNX Runtime | Implemented (POC 01) |
+| Voice quality and speech characteristics evaluation | Listening samples generated (POC 01). Extended evaluation planned (POC 02). |
 | Runtime integration and distribution (native, C#) | Planned (POC 03) |
 | Language models, dynamic text, commentary orchestration | Future research |
 
@@ -88,15 +87,13 @@ the-commentary-lab/
 │   ├── research/             Research notes on engines, models, and techniques
 │   ├── benchmarks/           Curated, published benchmark reports
 │   └── phases/               Phase reports (one per POC phase)
-├── src/                      Python source code (from POC 01)
-├── tests/                    Automated tests (from POC 01)
+├── src/                      Python source code
+├── tests/                    Offline automated tests
 ├── scripts/                  Utility and benchmark scripts
 ├── examples/                 Curated examples intended for publication
 ├── models/                   Local model files, not committed
 └── output/                   Generated audio and local results, not committed
 ```
-
-`src/`, `tests/`, `scripts/`, and `examples/` are empty for now and hold only a `.gitkeep` file so that Git tracks them.
 
 ## Roadmap
 
@@ -106,9 +103,9 @@ The roadmap is provisional and may change based on experimental results.
 
 Repository structure, documentation, licensing, and development guidelines. Report: [docs/phases/POC-000-project-initialization.md](docs/phases/POC-000-project-initialization.md).
 
-### POC 01 – Kokoro-82M Technical Evaluation
+### POC 01 – Local Speech Synthesis with Kokoro-82M
 
-Evaluate local speech synthesis using Kokoro-82M and ONNX Runtime through a standalone graphical test application.
+Evaluate local English speech synthesis using Kokoro-82M and ONNX Runtime through a command-line application. See the [phase report](docs/phases/POC-001-local-speech-synthesis-with-kokoro-82m.md).
 
 ### POC 02 – Voice Quality and Speech Characteristics
 
@@ -132,7 +129,28 @@ Investigate deployment options, native integration, C# interoperability, and exe
 
 ## Getting started
 
-There is nothing to install or run yet. Setup instructions will be added in POC 01, together with the first code.
+Run the following PowerShell commands from the repository root with 64-bit Python 3.10. The ONNX Runtime Windows wheel requires the [Microsoft Visual C++ x64 runtime](https://onnxruntime.ai/docs/install/#requirements).
+
+```powershell
+py -3.10 -m venv .venv
+$tagger = 'https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl#sha256=1932429db727d4bff3deed6b34cfc05df17794f4a52eeb26cf8928f7c1a0fb85'
+.\.venv\Scripts\python.exe -m pip install -c constraints-windows.txt -e '.[cpu]' $tagger
+.\.venv\Scripts\python.exe scripts/download_kokoro.py
+```
+
+The setup downloads the English tagger and about 340 MB of Kokoro assets. The asset downloader verifies SHA-256 checksums. Synthesis uses local files after setup.
+
+```powershell
+.\.venv\Scripts\commentary-tts.exe --list-voices
+.\.venv\Scripts\commentary-tts.exe --text 'Welcome to The Commentary Lab.' --voice af_heart --speed 1.0 --output output/audio/welcome.wav
+.\.venv\Scripts\python.exe scripts/evaluate_kokoro.py samples
+.\.venv\Scripts\python.exe scripts/evaluate_kokoro.py benchmark
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+The defaults are CPU, `af_heart`, `1.0` speed, `models/kokoro-v1.0`, and `output/audio/speech.wav`. The CLI accepts speeds from `0.5` to `2.0` and writes mono PCM16 WAV at Kokoro's native 24 kHz. Listening samples go to `output/audio/poc-01/` and benchmark JSON goes to `output/benchmarks/`.
+
+For a compatible NVIDIA GPU, the optional `.[cuda]` extra installs the CUDA build of ONNX Runtime. Use a separate virtual environment with that extra in place of `.[cpu]` and pass `--device gpu`. On the tested RTX 5090, CUDA failed with a missing kernel image and DirectML failed on a convolution. Use the CPU setup on that machine. [Benchmark report](docs/benchmarks/2026-12-06-kokoro-82m.md).
 
 ## Contributing
 

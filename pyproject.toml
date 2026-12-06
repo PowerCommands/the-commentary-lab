@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools==80.9.0", "wheel==0.45.1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "the-commentary-lab"
+version = "0.1.0.dev0"
+description = "Local speech synthesis experiments"
+readme = "README.md"
+requires-python = ">=3.10,<3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+dependencies = [
+    "misaki==0.9.4",
+    "num2words==0.5.14",
+    "numpy==2.2.6",
+    "spacy==3.8.11",
+    # spaCy's CLI imports Click directly. This Typer release declares it.
+    "typer-slim==0.20.1",
+]
+
+[project.optional-dependencies]
+# Both distributions provide the same Python module. Install one extra per venv.
+cpu = ["onnxruntime==1.23.0"]
+cuda = [
+    "onnxruntime-gpu[cuda,cudnn]==1.23.0",
+    "nvidia-cudnn-cu12==9.10.2.21",
+]
+
+[project.scripts]
+commentary-tts = "commentary_lab.cli:main"

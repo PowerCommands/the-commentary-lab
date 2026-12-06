@@ -16,11 +16,40 @@ The Visual Studio template forms the first part of [.gitignore](.gitignore). The
 
 ### Runtime dependencies
 
-None. The project has no code and no dependencies yet.
+Installed separately by the user. The project distributes its source only. Exact Windows package versions, including indirect dependencies, are in [constraints-windows.txt](constraints-windows.txt).
+
+| Component | Version | Source | License | Copyright | Redistribution requirements | Restrictions |
+|---|---|---|---|---|---|---|
+| ONNX Runtime | 1.23.0 | [Release license](https://github.com/microsoft/onnxruntime/blob/v1.23.0/LICENSE) and [third-party notices](https://github.com/microsoft/onnxruntime/blob/v1.23.0/ThirdPartyNotices.txt) | MIT | Microsoft Corporation | Keep the license and bundled notices | None in MIT terms |
+| NVIDIA CUDA and cuDNN runtime wheels | CUDA 12.9 series and cuDNN 9.10.2.21. See the [constraints](constraints-windows.txt) for individual pins. | [CUDA terms](https://docs.nvidia.com/cuda/eula/index.html), [cuDNN terms](https://docs.nvidia.com/deeplearning/cudnn/backend/v9.10.2/reference/eula.html) | NVIDIA SDK proprietary terms | NVIDIA Corporation | The CUDA attachment and cuDNN terms specify redistributable files and conditions. | Optional CUDA extra for compatible NVIDIA hardware |
+| NumPy | 2.2.6 | [Release license](https://github.com/numpy/numpy/blob/v2.2.6/LICENSE.txt) and the wheel's `LICENSE.txt` | BSD-3-Clause plus bundled licenses | NumPy Developers and bundled component authors | Keep the wheel's license and bundled notices, including OpenBLAS, LAPACK, and the GCC runtime exception | No endorsement under BSD-3-Clause |
+| Misaki | 0.9.4 | [Published wheel](https://pypi.org/project/misaki/0.9.4/) and [license](https://github.com/hexgrad/misaki/blob/main/LICENSE) | Apache-2.0 | hexgrad and contributors | Preserve license and applicable attribution notices | None in Apache-2.0 terms |
+| spaCy | 3.8.11 | [Release license](https://github.com/explosion/spaCy/blob/v3.8.11/LICENSE) | MIT | Explosion and contributors | Keep license and copyright notices | None in MIT terms |
+| num2words | 0.5.14 | [Release source and license header](https://github.com/savoirfairelinux/num2words/blob/v0.5.14/num2words/__init__.py) | LGPL-2.1-or-later | Taro Ogawa and Savoir-faire Linux | If bundled, meet LGPL source, notice, and library replacement requirements | POC 01 imports the separately installed, unmodified package for number expansion |
+| typer-slim and Click | 0.20.1 and 8.3.1 | [Typer release](https://pypi.org/project/typer-slim/0.20.1/) and [Click release](https://pypi.org/project/click/8.3.1/) | MIT and BSD-3-Clause | Typer contributors and Pallets | Keep licenses and copyright notices | None beyond their license terms |
+| setuptools and wheel | 80.9.0 and 0.45.1 | [setuptools release](https://pypi.org/project/setuptools/80.9.0/) and [wheel release](https://pypi.org/project/wheel/0.45.1/) | MIT | Python Packaging Authority and contributors | Keep licenses and bundled notices if distributed | Build tooling |
+
+Indirect dependencies retain the notices shipped with their individual distributions. In particular, `certifi` is MPL-2.0 and `tqdm` carries MPL-2.0 and MIT terms. Preserve the covered files and satisfy the applicable source-availability terms if bundling them. [certifi release license](https://github.com/certifi/python-certifi/blob/2026.11.20/LICENSE), [tqdm release license](https://github.com/tqdm/tqdm/blob/v4.70.1/LICENCE).
+
+The DirectML experiment used ONNX Runtime DirectML 1.23.0 and its bundled DirectML 1.15.4 binary. ONNX Runtime is MIT, and the DirectML redistributable has separate Microsoft terms for use and redistribution on Windows and Xbox. The provider failed during inference on the test machine. [Microsoft ONNX Runtime license](https://github.com/microsoft/onnxruntime/blob/v1.23.0/LICENSE), [DirectML 1.15.4 binary terms](https://www.nuget.org/packages/Microsoft.AI.DirectML/1.15.4/License).
+
+The tested NumPy Windows wheel includes OpenBLAS with a statically linked GCC runtime under GPL-3.0 with the GCC Runtime Library Exception. That exception permits eligible linked binaries under independent terms. The wheel is obtained from its publisher and used as a separate library. [GCC Runtime Library Exception](https://www.gnu.org/licenses/gcc-exception-3.1.html).
 
 ### Models, voices, and datasets
 
-None. No model weights, voice assets, or datasets are distributed or referenced yet.
+Referenced assets are downloaded explicitly. The Kokoro download manifest records the SHA-256 of the graph, tokenizer, and each of the 28 English voice packs. [Kokoro asset checksums](scripts/kokoro-sha256.txt).
+
+| Component | Version | Source | License | Copyright | Redistribution requirements | Restrictions |
+|---|---|---|---|---|---|---|
+| Kokoro-82M FP32 ONNX graph, tokenizer, and English voice packs | v1.0, `1939ad2a8e416c0acfeecc08a694d14ef25f2231` | [Pinned ONNX export](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/tree/1939ad2a8e416c0acfeecc08a694d14ef25f2231), [original model and attribution](https://huggingface.co/hexgrad/Kokoro-82M) | Apache-2.0 as declared by the publishers | hexgrad and contributors, ONNX Community export | Keep the license and attribution notices and mark modifications when redistributing | The original model card lists CC BY training-data credits. The English voice catalogue lists no separate voice-level conditions for the selected packs. |
+| spaCy English tagger `en_core_web_sm` | 3.8.0, SHA-256 `1932429db727d4bff3deed6b34cfc05df17794f4a52eeb26cf8928f7c1a0fb85` | [Explosion release and data sources](https://github.com/explosion/spacy-models/releases/tag/en_core_web_sm-3.8.0) | MIT | Explosion | Keep license and attribution notices | None in the model release terms |
+
+### POC 01 licensing assessment
+
+- **Local experimentation.** The installed Kokoro assets and English tagger are licensed for local use. Misaki's published `0.9.4` wheel runs English phonemization with its lexicon and spaCy when configured with `fallback=None`. The `misaki[en]` extra and the `kokoro-onnx` wrapper can install an eSpeak NG loader, so this setup installs the required packages individually. The eSpeak NG engine itself is GPL-3.0-or-later and would require a maintainer decision before use. [eSpeak NG license](https://github.com/espeak-ng/espeak-ng#license-information), [Kokoro ONNX wrapper dependencies](https://github.com/thewh1teagle/kokoro-onnx/blob/main/pyproject.toml).
+- **Standalone redistribution.** A bundle would need the upstream licenses and applicable attributions for its wheels, weights, and voices. Keep `num2words` replaceable and satisfy its LGPL terms. Review the native DLL notices and file-level obligations of the exact bundle.
+- **Integration into another application.** The project license permits proprietary integration under Apache-2.0 conditions. Use the same component-specific terms for every runtime or asset you integrate. Adding a GPL eSpeak NG library could change the obligations when a combined application is distributed. [GNU GPL FAQ](https://www.gnu.org/licenses/gpl-faq.html).
+- **Generated speech.** The upstream model card and English catalogue specify no additional output-license term for these voices. Publication still depends on rights to the input and the content of the rendered speech, including applicable voice or likeness rights. The model's Apache-2.0 notice describes the model assets. [Kokoro model card](https://huggingface.co/hexgrad/Kokoro-82M), [voice catalogue](https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md).
 
 ## When to add an entry
 

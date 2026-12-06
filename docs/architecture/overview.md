@@ -1,6 +1,8 @@
 # Architecture Overview
 
-**Status:** Concept. Nothing described in this document is implemented yet. The components below are architectural ideas that guide future phases, not requirements for any particular phase. Each phase decides what to build, based on evidence, and updates this document.
+**Status:** POC 01 implements the local path from English text to a WAV file. The broader architecture below guides future phases.
+
+The CLI calls one Kokoro-specific implementation. Misaki converts text to phonemes, ONNX Runtime synthesizes a waveform per chunk, and the WAV writer exports the samples at 24 kHz. The evaluation script reuses the inference session to measure repeated synthesis. [POC 01 report](../phases/POC-001-local-speech-synthesis-with-kokoro-82m.md).
 
 ## Goals
 
@@ -54,7 +56,7 @@ Convert text into audio using a specific engine.
 
 - Responsibilities: load the model, list voices, synthesize text into audio samples with a known sample rate, and report capabilities (languages, voices, streaming, phoneme or SSML input).
 - Possible interface: a synthesis call that takes text, a voice, and options and returns audio plus metadata. An optional streaming variant returns audio chunks as they are produced.
-- First candidate: Kokoro-82M on ONNX Runtime (POC 01). Alternative engines are a future research topic.
+- First implementation is Kokoro-82M on ONNX Runtime (POC 01). Alternative engines are a future research topic.
 - Hardware: CPU by default. GPU execution providers are optional and selected through configuration.
 - Open questions: the audio representation (raw float samples or encoded bytes), sentence- or chunk-level streaming, and how text normalization (numbers, names, abbreviations) is divided between the provider and the shared code.
 

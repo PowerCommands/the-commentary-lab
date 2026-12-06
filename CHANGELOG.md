@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- POC 01 – Local English Kokoro-82M WAV synthesis, voice and speed controls, verification of model downloads, listening-sample generation, and performance benchmarks.
 - POC 00 – Project Initialization:
   - Development guidelines for AI coding agents in `AGENTS.md`, imported by `CLAUDE.md`.
   - Project documentation: `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `THIRD_PARTY_NOTICES.md`, and this changelog.

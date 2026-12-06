@@ -4,7 +4,7 @@ Each development phase ends with a report in this directory. The roadmap is in t
 
 ## Naming
 
-`POC-NNN-<slug>.md`, where `NNN` is the phase number padded to three digits and `<slug>` is the phase title in lowercase words joined by hyphens. For example, "POC 01 – Kokoro-82M Technical Evaluation" becomes `POC-001-kokoro-82m-technical-evaluation.md`.
+`POC-NNN-<slug>.md`, where `NNN` is the phase number padded to three digits and `<slug>` is the phase title in lowercase words joined by hyphens. For example, "POC 01 – Local Speech Synthesis with Kokoro-82M" becomes `POC-001-local-speech-synthesis-with-kokoro-82m.md`.
 
 ## Required sections
 
@@ -24,3 +24,4 @@ Keep verified results, assumptions, and future plans clearly apart. Never includ
 | Phase | Report |
 |---|---|
 | POC 00 – Project Initialization | [POC-000-project-initialization.md](POC-000-project-initialization.md) |
+| POC 01 – Local Speech Synthesis with Kokoro-82M | [POC-001-local-speech-synthesis-with-kokoro-82m.md](POC-001-local-speech-synthesis-with-kokoro-82m.md) |

@@ -2,7 +2,7 @@
 
 This directory holds local copies of model weights and voice assets. **Its contents are never committed.** Git ignores everything here except this file.
 
-No models are used yet. The first phase that needs a model (POC 01) will document how to obtain it.
+POC 01 uses the Kokoro-82M v1.0 ONNX export and English voice packs in `models/kokoro-v1.0/`. Follow the [setup instructions](../README.md#getting-started) to download and verify them. Use `py -3.10 scripts/download_kokoro.py --verify-only` to recheck the files offline.
 
 ## Rules
 
