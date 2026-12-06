@@ -9,7 +9,7 @@ clean VM with only the extraction and this script mapped into the machine.
 .PARAMETER Bundle
 Path to the directory containing CommentaryWorker.exe.
 .PARAMETER PronunciationDictionary
-Path to the POC 06 example dictionary. Enables the extended qualification checks.
+Path to the bundled example dictionary. Defaults to pronunciations.example.json in the bundle.
 .PARAMETER RequireReadOnly
 Require the current account to be unable to create a file in the install directory.
 #>
@@ -26,6 +26,42 @@ $runtimePath = (Resolve-Path -LiteralPath $Bundle).ProviderPath
 $executable = Join-Path $runtimePath 'CommentaryWorker.exe'
 if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
     throw 'The extracted directory must contain CommentaryWorker.exe.'
+}
+if (-not [Environment]::Is64BitProcess) { throw 'Run this script with 64-bit Windows PowerShell.' }
+$principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw 'Run this qualification with an ordinary user token.'
+}
+if (-not $PronunciationDictionary) {
+    $bundledDictionary = Join-Path $runtimePath 'pronunciations.example.json'
+    if (Test-Path -LiteralPath $bundledDictionary -PathType Leaf) {
+        $PronunciationDictionary = $bundledDictionary
+    }
+}
+$manifest = Get-Content -Raw -LiteralPath (Join-Path $runtimePath 'runtime-manifest.json') | ConvertFrom-Json
+$requiresPipeExit = $manifest.distribution_status -eq 'internal-technical-integration-candidate'
+
+function Test-Inventory {
+    $inventory = @{}
+    foreach ($row in Get-Content -LiteralPath (Join-Path $runtimePath 'file-sha256.txt') -Encoding UTF8) {
+        if ($row -cnotmatch '^([0-9a-f]{64})  ([^\\:]+)$') { throw 'Malformed distribution inventory.' }
+        $relative = $Matches[2]
+        if ($relative.Split('/') -contains '..' -or $relative.StartsWith('/') -or $inventory.ContainsKey($relative)) {
+            throw 'Invalid inventory path.'
+        }
+        $inventory[$relative] = $Matches[1]
+    }
+    $files = @(Get-ChildItem -LiteralPath $runtimePath -File -Force -Recurse)
+    if ($files.Count -ne ($inventory.Count + 1)) { throw 'Unexpected installed file count.' }
+    foreach ($file in $files) {
+        $relative = $file.FullName.Substring($runtimePath.Length + 1).Replace('\', '/')
+        if ($relative -eq 'file-sha256.txt') { continue }
+        if (-not $inventory.ContainsKey($relative) -or
+            (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash -ne $inventory[$relative]) {
+            throw "Distribution file failed SHA-256 verification. $relative"
+        }
+    }
+    Write-Output "Verified $($inventory.Count) installed file hashes."
 }
 if ($RequireReadOnly) {
     $probe = Join-Path $runtimePath ('.write-check-' + [Guid]::NewGuid().ToString('N'))
@@ -78,7 +114,43 @@ function Receive-Reply($Worker, $EventName, $RequestId) {
 }
 
 function Send-Request($Worker, $Message) {
-    $Worker.StandardInput.WriteLine((ConvertTo-Json -InputObject $Message -Compress))
+    $Worker.StandardInput.WriteLine((ConvertTo-Json -InputObject $Message -Compress -Depth 8))
+}
+
+function Test-Wave($Worker, $Message) {
+    Send-Request $Worker $Message
+    $null = Receive-Reply $Worker 'accepted' $Message.id
+    $reply = Receive-Reply $Worker 'completed' $Message.id
+    $wav = [Convert]::FromBase64String($reply.wav_base64)
+    if ($wav.Length -le 44 -or [Text.Encoding]::ASCII.GetString($wav, 0, 4) -ne 'RIFF' -or
+        [Text.Encoding]::ASCII.GetString($wav, 8, 4) -ne 'WAVE' -or
+        [BitConverter]::ToInt16($wav, 20) -ne 1 -or [BitConverter]::ToInt16($wav, 22) -ne 1 -or
+        [BitConverter]::ToInt32($wav, 24) -ne 24000 -or [BitConverter]::ToInt16($wav, 34) -ne 16 -or
+        [BitConverter]::ToInt32($wav, 40) -ne ($wav.Length - 44)) {
+        throw "Invalid PCM16 WAV for $($Message.id)."
+    }
+    if (($Message.id -eq 'expressive') -and ($reply.pause_frames[0] -ne 14400)) {
+        throw 'Expected a 600 ms pause in the expression probe.'
+    }
+}
+
+function Test-Endpoints($Worker) {
+    $lines = & (Join-Path $env:SystemRoot 'System32/netstat.exe') -ano
+    if ($LASTEXITCODE -ne 0) { throw 'Process network endpoint inspection failed.' }
+    if (@($lines | Where-Object { $_ -match "^\s*(TCP|UDP)\s+.*\s+$($Worker.Id)\s*$" }).Count) {
+        throw 'A network endpoint was attributed to the worker.'
+    }
+}
+
+function Test-ChildProcesses($Worker) {
+    try {
+        $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($Worker.Id)" -ErrorAction Stop)
+    }
+    catch {
+        Write-Warning 'Child process snapshot unavailable. Review the VM process trace separately.'
+        return
+    }
+    if ($children.Count) { throw 'A child process was attributed to the worker.' }
 }
 
 function Test-Queue($Worker) {
@@ -86,11 +158,17 @@ function Test-Queue($Worker) {
     Send-Request $Worker @{ id = 'long'; op = 'synthesize'; voice = 'am_michael'; text = $speech }
     $null = Receive-Reply $Worker 'accepted' 'long'
     $wait = [Diagnostics.Stopwatch]::StartNew()
+    $poll = 0
     do {
-        Send-Request $Worker @{ id = 'health'; op = 'health' }
-        $health = Receive-Reply $Worker 'health' 'health'
+        $poll++
+        Send-Request $Worker @{ id = "health-$poll"; op = 'health' }
+        $health = Receive-Reply $Worker 'health' "health-$poll"
     } until ($health.active -or $wait.Elapsed.TotalSeconds -gt 5)
     if (-not $health.active) { throw 'The long request did not become active.' }
+    Send-Request $Worker @{ id = 'long'; op = 'health' }
+    if ((Receive-Reply $Worker 'error' $null).code -ne 'duplicate_id') {
+        throw 'The duplicate active request ID was not rejected.'
+    }
     foreach ($i in 1..5) {
         Send-Request $Worker @{ id = "q$i"; op = 'synthesize'; voice = 'bm_george'; text = 'Queue validation.' }
     }
@@ -140,6 +218,7 @@ function Close-Worker($Worker, $Diagnostics) {
     $Worker.Dispose()
 }
 
+Test-Inventory
 $worker = [System.Diagnostics.Process]::Start($launch)
 $diagnostics = $worker.StandardError.ReadToEndAsync()
 try {
@@ -148,28 +227,30 @@ try {
     if ($ready.protocol -ne 1 -or $ready.sample_rate -ne 24000) {
         throw 'Expected protocol v1 and 24 kHz output.'
     }
+    Test-Endpoints $worker
+    Test-ChildProcesses $worker
     $worker.StandardInput.WriteLine('{"id":"voices","op":"voices"}')
     $catalogue = Receive-Reply $worker 'voices' 'voices'
-    if ($catalogue.voices.Count -ne 28) {
+    $expectedVoices = @(Get-ChildItem -LiteralPath (Join-Path $runtimePath 'models/voices') -Filter '*.bin' |
+        ForEach-Object { $_.BaseName } | Sort-Object)
+    if ($expectedVoices.Count -ne 28 -or @(Compare-Object $expectedVoices ($catalogue.voices | Sort-Object)).Count) {
         throw 'Expected all 28 bundled English voices.'
     }
-    foreach ($voice in 'am_michael', 'bm_george', 'bf_emma', 'af_heart') {
-        if ($voice -notin $catalogue.voices) {
-            throw "Missing voice $voice."
-        }
-        $worker.StandardInput.WriteLine(
-            ('{{"id":"{0}","op":"synthesize","voice":"{0}","text":"Welcome, [Siobhan](/\u0283\u0259v\u02c8\u0254n/).","include_phonemes":true}}' -f $voice))
-        $null = Receive-Reply $worker 'accepted' $voice
-        $reply = Receive-Reply $worker 'completed' $voice
-        $wav = [Convert]::FromBase64String($reply.wav_base64)
-        if ($wav.Length -le 44 -or [Text.Encoding]::ASCII.GetString($wav, 0, 4) -ne 'RIFF' -or
-            [Text.Encoding]::ASCII.GetString($wav, 8, 4) -ne 'WAVE' -or
-            [BitConverter]::ToInt16($wav, 20) -ne 1 -or [BitConverter]::ToInt16($wav, 22) -ne 1 -or
-            [BitConverter]::ToInt32($wav, 24) -ne 24000 -or [BitConverter]::ToInt16($wav, 34) -ne 16 -or
-            [BitConverter]::ToInt32($wav, 40) -ne ($wav.Length - 44)) {
-            throw "Invalid PCM16 WAV for $voice."
-        }
-        Write-Output "Validated $voice with $($wav.Length) WAV bytes."
+    foreach ($voice in $expectedVoices) {
+        Test-Wave $worker @{ id = $voice; op = 'synthesize'; voice = $voice; text = 'Ready.' }
+    }
+    Write-Output 'Validated PCM16 synthesis for all 28 voices.'
+    Test-Wave $worker @{ id = 'medium'; op = 'synthesize'; voice = 'af_heart';
+        text = ('The next result has arrived. Please read the full announcement. ' * 4) }
+    Test-Wave $worker @{ id = 'expressive'; op = 'synthesize'; voice = 'bm_george'; profile = 'dramatic';
+        segments = @(@{ text = 'Here is the result.'; pause_after_ms = 600 }, @{ text = 'Welcome!'; speed = 1.1 }) }
+    Test-Wave $worker @{ id = 'long-wave'; op = 'synthesize'; voice = 'am_michael';
+        text = ('The next result has arrived. Please read the full announcement. ' * 18) }
+    Test-Endpoints $worker
+    Test-ChildProcesses $worker
+    Send-Request $worker @{ id = 'speed'; op = 'synthesize'; voice = 'af_heart'; text = 'Ready.'; speed = 2.1 }
+    if ((Receive-Reply $worker 'error' 'speed').code -ne 'invalid_request') {
+        throw 'Expected a structured error for an invalid speech rate.'
     }
     if ($PronunciationDictionary) {
         Send-Request $worker @{ id = 'dictionary'; op = 'synthesize'; voice = 'bm_george';
@@ -198,6 +279,57 @@ finally {
     Close-Worker $worker $diagnostics
 }
 
+if ($requiresPipeExit) {
+    $worker = [Diagnostics.Process]::Start($launch)
+    $diagnostics = $worker.StandardError.ReadToEndAsync()
+    try {
+        $null = Receive-Reply $worker 'starting' $null
+        $null = Receive-Reply $worker 'ready' $null
+        Send-Request $worker @{ id = 'disconnect'; op = 'synthesize'; voice = 'am_michael'; text = 'Disconnected host.' }
+        $null = Receive-Reply $worker 'accepted' 'disconnect'
+        $worker.StandardOutput.Close()
+        if (-not $worker.WaitForExit(20000) -or $worker.ExitCode -ne 1) {
+            throw 'The worker did not handle a closed response pipe with stdin still open.'
+        }
+        Write-Output 'Validated output-only disconnection.'
+    }
+    finally {
+        Close-Worker $worker $diagnostics
+    }
+}
+
+$models = Join-Path $launch.WorkingDirectory ([Guid]::NewGuid().ToString('N'))
+$onnx = Join-Path $models 'onnx'
+$model = Join-Path $onnx 'model.onnx'
+$null = [IO.Directory]::CreateDirectory($onnx)
+$originalArguments = $launch.Arguments
+$launch.Arguments += ' --model-dir "' + $models + '"'
+try {
+    foreach ($case in 'missing', 'corrupted') {
+        if ($case -eq 'corrupted') { [IO.File]::WriteAllText($model, 'Corrupted test graph.') }
+        $worker = [Diagnostics.Process]::Start($launch)
+        $diagnostics = $worker.StandardError.ReadToEndAsync()
+        try {
+            $null = Receive-Reply $worker 'starting' $null
+            $reply = Receive-Reply $worker 'error' $null
+            if ($reply.code -ne 'asset_verification_failed' -or
+                -not $worker.WaitForExit(20000) -or $worker.ExitCode -ne 1) {
+                throw "The worker failed the $case model check."
+            }
+        }
+        finally {
+            Close-Worker $worker $diagnostics
+        }
+    }
+    Write-Output 'Validated missing and corrupted model rejection.'
+}
+finally {
+    $launch.Arguments = $originalArguments
+    [IO.File]::Delete($model)
+    [IO.Directory]::Delete($onnx)
+    [IO.Directory]::Delete($models)
+}
+
 if ($PronunciationDictionary) {
     $worker = [System.Diagnostics.Process]::Start($launch)
     $diagnostics = $worker.StandardError.ReadToEndAsync()
@@ -217,3 +349,4 @@ if ($PronunciationDictionary) {
         Close-Worker $worker $diagnostics
     }
 }
+Test-Inventory

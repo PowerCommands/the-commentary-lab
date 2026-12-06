@@ -229,12 +229,13 @@ def distribution_sizes(bundle: Path) -> dict:
         return "/".join(parts[:2]) if parts[0] == "models" else parts[0]
 
     sizes: dict[str, dict] = {}
-    with ZipFile(bundle.with_suffix(".zip")) as archive:
+    zip_path = bundle.with_name(bundle.name + ".zip")
+    with ZipFile(zip_path) as archive:
         for item in archive.infolist():
             row = sizes.setdefault(group(item.filename), {"extracted": 0, "compressed_members": 0})
             row["extracted"] += (bundle / item.filename).stat().st_size
             row["compressed_members"] += item.compress_size
-    return {"zip_bytes": bundle.with_suffix(".zip").stat().st_size,
+    return {"zip_bytes": zip_path.stat().st_size,
             "extracted_bytes": sum(row["extracted"] for row in sizes.values()), "groups": sizes}
 
 

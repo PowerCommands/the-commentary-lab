@@ -72,16 +72,21 @@ def _comparison(reference: bytes, candidate: bytes, labels: tuple[str, str] = ("
     if a.size == b.size:
         delta = (b - a) * 32768
         energy = np.linalg.norm(a) * np.linalg.norm(b)
+        signal_power = float(np.mean(a ** 2))
+        noise_power = float(np.mean((b - a) ** 2))
         result.update({"pcm_changed_samples": int(np.count_nonzero(delta)),
                        "pcm_max_difference_lsb": float(np.max(np.abs(delta))),
                        "pcm_rms_difference_lsb": float(np.sqrt(np.mean(delta ** 2))),
+                       "pcm_snr_db": float(10 * np.log10(signal_power / noise_power))
+                       if signal_power and noise_power else None,
                        "waveform_cosine_similarity": float(np.dot(a, b) / energy) if energy else None})
     return result
 
 
 def _render(reference: RuntimeClient, candidate: RuntimeClient, case: Case, voice: str,
             output: Path, rng: random.Random, baseline: RuntimeClient | None,
-            configured: RuntimeClient | None) -> dict:
+            configured: RuntimeClient | None, baseline_configured: RuntimeClient | None,
+            baseline_phase: int) -> dict:
     request = case_request(case, voice, phonemes=True)
     python, python_wav = reference.synthesize(**request)
     dotnet, dotnet_wav = candidate.synthesize(**request)
@@ -101,11 +106,23 @@ def _render(reference: RuntimeClient, candidate: RuntimeClient, case: Case, voic
     if baseline:
         old, source["baseline"] = baseline.synthesize(**request)
         extra["baseline_phonemes"] = old["phonemes"]
-        extra["poc05_comparison"] = _comparison(source["baseline"], dotnet_wav, ("baseline", "dotnet"))
+        extra[f"poc{baseline_phase:02}_comparison"] = _comparison(
+            source["baseline"], dotnet_wav, ("baseline", "dotnet"))
+        if baseline_phase == 6:
+            old_exact, source["baseline_exact"] = baseline.synthesize(**exact_request)
+            if old_exact["phonemes"] != forced["phonemes"] or old_exact["pause_frames"] != forced["pause_frames"]:
+                raise ValueError(f"Native replay inputs differed for {case.name}, {voice}.")
+            extra["native_matched_inference"] = _comparison(
+                source["baseline_exact"], exact_wav, ("baseline", "dotnet"))
     if configured:
         custom, source["configured"] = configured.synthesize(**request)
         extra["configured_phonemes"] = custom["phonemes"]
         extra["dictionary_comparison"] = _comparison(dotnet_wav, source["configured"], ("dotnet", "configured"))
+        if baseline_configured:
+            old, source["baseline_configured"] = baseline_configured.synthesize(**request)
+            extra["baseline_configured_phonemes"] = old["phonemes"]
+            extra["native_dictionary_comparison"] = _comparison(
+                source["baseline_configured"], source["configured"], ("baseline", "dotnet"))
     for engine, wav in source.items():
         name = f"wav/{rng.getrandbits(64):016x}.wav"
         (output / name).write_bytes(wav)
@@ -120,9 +137,20 @@ def _render(reference: RuntimeClient, candidate: RuntimeClient, case: Case, voic
             "matched_inference": _comparison(python_wav, exact_wav), **extra}
 
 
-def _page(records: list[dict], output: Path, *, blind: bool) -> None:
+def _blind_tracks(row: dict, baseline_phase: int) -> list[list[str]]:
+    if baseline_phase == 6:
+        pairs = (("poc06_comparison", "baseline", "dotnet"),
+                 ("native_matched_inference", "baseline_exact", "exact"),
+                 ("native_dictionary_comparison", "baseline_configured", "configured"))
+        return [[a, b] for key, a, b in pairs if key in row and not row[key]["wav_identical"]]
+    pair = ["baseline", "dotnet"] if "baseline" in row["files"] else ["python", "dotnet"]
+    return [pair + (["configured"] if "configured" in row["files"] else [])]
+
+
+def _page(records: list[dict], output: Path, *, blind: bool, baseline_phase: int) -> None:
     qualification = "baseline" in records[0]["files"]
-    title = "POC 06 listening comparison" if qualification else "POC 05 listening comparison"
+    phase = baseline_phase + 1 if qualification else 5
+    title = f"POC {phase:02} listening comparison"
     intro = ("Listen to the takes before opening the identified page. "
              "Compare pronunciation, timing, prosody, and expression."
              if blind else "The exact-input track feeds Python's phoneme chunks to the current .NET worker. "
@@ -142,27 +170,32 @@ pre { white-space: pre-wrap }
 <h1>{TITLE}</h1>""".replace("{TITLE}", title), f"<p>{intro}</p>"]
     link = "index.html" if blind else "blind.html"
     parts.append(f'<p><a href="{link}">{"Identified comparison" if blind else "Blind comparison"}</a></p>')
+    if blind and baseline_phase == 6 and not any(_blind_tracks(row, 6) for row in records):
+        parts.append("<p>All matched POC 06 and POC 07 WAVs are byte-identical. "
+                     "Use the identified page to review the candidate and the Python reference.</p>")
     for row in records:
+        groups = _blind_tracks(row, baseline_phase) if blind else [list(row["files"])]
+        if not groups:
+            continue
         title = html.escape(f"{row['label']} — {row['voice']}")
         text = html.escape(" ".join(part["text"] for part in row["segments"]))
-        parts.append(f'<article><h2>{title}</h2><p>{text}</p><div class="takes">')
-        pair = ["baseline", "dotnet"] if qualification else ["python", "dotnet"]
-        engines = [*pair] if blind else list(row["files"])
-        if blind and "configured" in row["files"]:
-            engines.append("configured")
-        versions = {"python": "Python FP32", "dotnet": "POC 06 candidate" if qualification else ".NET FP32",
-                    "exact": ".NET with Python phonemes", "baseline": "POC 05 native",
-                    "configured": "POC 06 with example dictionary"}
-        if blind:
-            rng.shuffle(engines)
-        for index, engine in enumerate(engines):
-            label = f"Take {'ABC'[index]}" if blind else versions[engine]
-            waveform = row["files"][engine]
-            parts.append(f'<div>{label}<br><audio controls preload="none" src="{waveform}"></audio></div>')
-        parts.append("</div>")
+        parts.append(f'<article><h2>{title}</h2><p>{text}</p>')
+        versions = {"python": "Python FP32", "dotnet": f"POC {phase:02} candidate" if qualification else ".NET FP32",
+                    "exact": f"POC {phase:02} with Python phonemes", "baseline": f"POC {baseline_phase:02} native",
+                    "configured": f"POC {phase:02} with example dictionary",
+                    "baseline_exact": "POC 06 with Python phonemes", "baseline_configured": "POC 06 with example dictionary"}
+        for engines in groups:
+            if blind:
+                rng.shuffle(engines)
+            parts.append('<div class="takes">')
+            for index, engine in enumerate(engines):
+                label = f"Take {'ABC'[index]}" if blind else versions[engine]
+                waveform = row["files"][engine]
+                parts.append(f'<div>{label}<br><audio controls preload="none" src="{waveform}"></audio></div>')
+            parts.append("</div>")
         if not blind:
             phones = [f"{versions[engine]}: " + "\n".join(" | ".join(part) for part in row[key])
-                      for engine in engines if (key := f"{engine}_phonemes") in row]
+                      for engine in row["files"] if (key := f"{engine}_phonemes") in row]
             parts.append("<details><summary>Phoneme chunks</summary><pre>" +
                          html.escape("\n".join(phones)) + "</pre></details>")
         parts.append("</article>")
@@ -183,14 +216,15 @@ def verify(output: Path) -> int:
             _validate_wav(wav)
             if hashlib.sha256(wav).hexdigest() != row["sha256"][engine]:
                 raise ValueError(f"WAV checksum mismatch for {name}.")
-            blind_tracks = {"baseline", "dotnet", "configured"} if "baseline" in row["files"] else {"python", "dotnet", "configured"}
+            blind_tracks = {track for group in _blind_tracks(row, records.get("baseline_phase", 5))
+                            for track in group}
             if name not in pages[0] or (name in pages[1]) != (engine in blind_tracks):
                 raise ValueError(f"Unexpected playback references for {name}.")
     return len(inventory)
 
 
 def generate(python_bundle: Path, dotnet_bundle: Path, output: Path, cpu: str,
-             baseline_bundle: Path | None, dictionary: Path | None) -> None:
+             baseline_bundle: Path | None, dictionary: Path | None, baseline_phase: int) -> None:
     """Render a fixed cohort with the prioritized voices and document the comparison."""
     (output / "wav").mkdir(parents=True, exist_ok=True)
     if any((output / "wav").iterdir()):
@@ -208,18 +242,25 @@ def generate(python_bundle: Path, dotnet_bundle: Path, output: Path, cpu: str,
         reference = launch(python_bundle)
         candidate = launch(dotnet_bundle)
         baseline = launch(baseline_bundle) if baseline_bundle else None
-        configured = launch(dotnet_bundle, (*arguments, "--pronunciation-dictionary", str(dictionary.resolve()))) if dictionary else None
+        configured_args = (*arguments, "--pronunciation-dictionary", str(dictionary.resolve())) if dictionary else None
+        configured = launch(dotnet_bundle, configured_args) if configured_args else None
+        baseline_configured = (launch(baseline_bundle, configured_args)
+                               if baseline_bundle and configured_args and baseline_phase == 6 else None)
         cases = _cases()
         if baseline or configured:
             text = "Nguyen from Worcester announced the 21st result. Attendance increased by 12.5%."
             cases.append(Case("linguistics", "application-dictionary", "Names and statistics",
                               "Application dictionary", text, (SpeechSegment(text),), ExpressionProfile(),
                               "Custom Kokoro phonemes", "Compare names in context."))
+        if baseline_phase == 6:
+            cases.extend([TEXT_CASES[8], TEXT_CASES[9]])
         for case in cases:
             voices = VOICES if baseline or case.group in {"profiles", "pronunciation", "dynamic-pacing"} else VOICES[:2]
             for voice in voices:
+                override = case.name in OVERRIDE_PROBES
                 records.append(_render(reference, candidate, case, voice, output, rng, baseline,
-                                       configured if case.name in OVERRIDE_PROBES else None))
+                                       configured if override else None,
+                                       baseline_configured if override else None, baseline_phase))
             print(f"Rendered {case.name}.", flush=True)
         reference.shutdown()
         candidate.shutdown()
@@ -227,11 +268,13 @@ def generate(python_bundle: Path, dotnet_bundle: Path, output: Path, cpu: str,
             baseline.shutdown()
         if configured:
             configured.shutdown()
-    payload = {"cpu_profile": cpu, "sample_rate": 24000, "samples": records}
+        if baseline_configured:
+            baseline_configured.shutdown()
+    payload = {"cpu_profile": cpu, "sample_rate": 24000, "baseline_phase": baseline_phase, "samples": records}
     (output / "comparisons.json").write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
                                              encoding="utf-8")
-    _page(records, output / "index.html", blind=False)
-    _page(records, output / "blind.html", blind=True)
+    _page(records, output / "index.html", blind=False, baseline_phase=baseline_phase)
+    _page(records, output / "blind.html", blind=True, baseline_phase=baseline_phase)
 
 
 def verify_controls(bundle: Path, output: Path, cpu: str) -> None:
@@ -283,6 +326,8 @@ def main() -> int:
     parser.add_argument("--python-bundle", type=Path, default=PYTHON_BUNDLE)
     parser.add_argument("--dotnet-bundle", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--baseline-dotnet-bundle", type=Path)
+    parser.add_argument("--baseline-phase", type=int, choices=(5, 6), default=5,
+                        help="Label the baseline and compare exact and configured audio in POC 07.")
     parser.add_argument("--pronunciation-dictionary", type=Path)
     parser.add_argument("--output", type=Path, default=RECORDINGS)
     parser.add_argument("--cpu-profile", choices=("default", "balanced", "low-impact", "performance"),
@@ -292,8 +337,10 @@ def main() -> int:
         verify_controls(args.dotnet_bundle, args.output, args.cpu_profile)
         return 0
     if args.mode == "samples":
+        if args.baseline_phase == 6 and not args.baseline_dotnet_bundle:
+            parser.error("--baseline-phase 6 requires --baseline-dotnet-bundle.")
         generate(args.python_bundle, args.dotnet_bundle, args.output, args.cpu_profile,
-                 args.baseline_dotnet_bundle, args.pronunciation_dictionary)
+                 args.baseline_dotnet_bundle, args.pronunciation_dictionary, args.baseline_phase)
     print(f"Verified {verify(args.output)} WAVs and both comparison pages.")
     return 0
 

@@ -72,7 +72,8 @@ def _launch(bundle: Path, profile: str, warmups: int, repeats: int, *, qualify: 
 
 
 def _stats(values: list[float]) -> dict:
-    return {"median": median(values), "minimum": min(values), "maximum": max(values)}
+    p95 = quantiles(values, n=100, method="inclusive")[94] if len(values) > 1 else values[0]
+    return {"median": median(values), "minimum": min(values), "maximum": max(values), "p95": p95}
 
 
 def _summarize(launches: list[dict]) -> dict:
@@ -114,8 +115,9 @@ def _compare_host(bundles: dict[str, Path], seconds: int, entities: int, cpus: i
 
 
 def _qualify_host(bundles: dict[str, Path], args: argparse.Namespace, result: dict) -> None:
+    baseline = f"poc{args.baseline_phase:02}"
     routes = {"idle": None, **{profile: (bundles["dotnet"], profile) for profile in PROFILES},
-              "poc05-balanced": (bundles["poc05"], "balanced")}
+              f"{baseline}-balanced": (bundles[baseline], "balanced")}
     raw: dict[str, list[dict]] = {name: [] for name in routes}
     result["coexistence"] = raw
     result["host_summary"] = {}
@@ -164,7 +166,9 @@ def main() -> int:
     parser.add_argument("--python-bundle", type=Path, default=PYTHON_BUNDLE)
     parser.add_argument("--dotnet-bundle", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--baseline-dotnet-bundle", type=Path,
-                        help="Measure the POC 06 profile matrix and the POC 05 Balanced comparison.")
+                        help="Measure the candidate profile matrix with a preserved Balanced baseline.")
+    parser.add_argument("--baseline-phase", choices=(5, 6), type=int, default=5,
+                        help="Label the preserved baseline in the report.")
     parser.add_argument("--launches", type=int, default=3)
     parser.add_argument("--warmups", type=int, default=1)
     parser.add_argument("--repeats", type=int, default=3)
@@ -178,7 +182,7 @@ def main() -> int:
         parser.error("Use positive counts and nonnegative warmup and host durations.")
 
     qualification = args.baseline_dotnet_bundle is not None
-    bundles = {"dotnet": args.dotnet_bundle, "poc05": args.baseline_dotnet_bundle} if qualification else {
+    bundles = {"dotnet": args.dotnet_bundle, f"poc{args.baseline_phase:02}": args.baseline_dotnet_bundle} if qualification else {
         "python": args.python_bundle, "dotnet": args.dotnet_bundle}
     manifests = {name: json.loads((path / "runtime-manifest.json").read_text())
                  for name, path in bundles.items() if name != "python"}

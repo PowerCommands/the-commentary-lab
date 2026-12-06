@@ -9,6 +9,7 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../src/runtime-dotnet/Assets.cs" Link="Assets.cs" />
     <Compile Include="../../src/runtime-dotnet/Protocol.cs" Link="Protocol.cs" />
     <Compile Include="../../src/runtime-dotnet/SpeechRequest.cs" Link="SpeechRequest.cs" />
     <Compile Include="../../src/runtime-dotnet/Worker.cs" Link="Worker.cs" />

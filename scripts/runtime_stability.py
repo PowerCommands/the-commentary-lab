@@ -60,7 +60,8 @@ def _save(output: Path, record: dict) -> None:
     temporary.replace(output)
 
 
-def soak(bundle: Path, output: Path, seconds: int, requests: int, arguments: list[str]) -> None:
+def soak(bundle: Path, output: Path, seconds: int, requests: int, arguments: list[str],
+         *, mixed: bool = False, memory: bool = False) -> None:
     """Run paced work, write checkpoints, and record a validated shutdown."""
     output.parent.mkdir(parents=True, exist_ok=True)
     with RuntimeClient(bundle, arguments=tuple(arguments)) as client:
@@ -68,12 +69,24 @@ def soak(bundle: Path, output: Path, seconds: int, requests: int, arguments: lis
         _, ready = client.expect("ready")
         started = perf_counter()
         pid = client.process.pid
-        record = {"timestamp": datetime.now().astimezone().isoformat(),
+        record = {"timestamp": datetime.now().astimezone().isoformat(), "worker_pid": pid,
                   "target_seconds": seconds, "target_requests": requests,
-                  "worker_arguments": arguments, "ready": ready, "requests": [],
+                  "worker_arguments": arguments, "ready": ready, "requests": [], "mixed": mixed,
                   "controls": [], "snapshots": [], "completed": False, "failures": []}
-        record["snapshots"].append({"elapsed_seconds": 0, **process_counters(pid)})
+
+        def snapshot(phase: str) -> None:
+            sample = {"phase": phase, "elapsed_seconds": perf_counter() - started, **process_counters(pid)}
+            if memory:
+                _, health = client.expect("health", client.send("health"))
+                sample.update(health["memory"])
+            record["snapshots"].append(sample)
+
         try:
+            snapshot("ready")
+            voices = VOICES
+            if mixed:
+                _, available = client.expect("voices", client.send("voices"))
+                voices = available["voices"]
             invalid = client.send("synthesize", voice=VOICES[0], text="!!!")
             client.expect("accepted", invalid)
             _, error = client.expect("error", invalid)
@@ -84,16 +97,15 @@ def soak(bundle: Path, output: Path, seconds: int, requests: int, arguments: lis
                 # Pace bursts over the full interval and leave idle time between bursts.
                 if index % 10 == 0:
                     sleep(max(0, started + index * seconds / requests - perf_counter()))
-                    record["snapshots"].append({"elapsed_seconds": perf_counter() - started,
-                                                **process_counters(pid)})
+                    snapshot("before_burst")
                     _save(output, record)
                 if index % 100 == 0:
                     record["controls"].append({"request": index, **_queued_controls(client)})
-                case = "long" if index % 7 == 0 else "short"
+                case = "long" if index % 7 == 0 else "medium" if mixed and index % 5 == 0 else "short"
                 before = process_counters(pid)
                 try:
                     result, wav = client.synthesize(text=PASSAGES[case],
-                                                    voice=VOICES[index % len(VOICES)])
+                                                    voice=voices[index % len(voices)])
                     if _validate_wav(wav) != result["audio_seconds"]:
                         raise ValueError("WAV duration disagrees with worker metadata.")
                 except (TimeoutError, ValueError) as error:
@@ -103,9 +115,11 @@ def soak(bundle: Path, output: Path, seconds: int, requests: int, arguments: lis
                 record["requests"].append({"case": case, "elapsed_seconds": perf_counter() - started,
                                            "worker_cpu_seconds": after["cpu_seconds"] - before["cpu_seconds"],
                                            **result})
+                if index % 10 == 9 or index == requests - 1:
+                    snapshot("after_burst")
+                    _save(output, record)
             sleep(max(0, started + seconds - perf_counter()))
-            record["snapshots"].append({"elapsed_seconds": perf_counter() - started,
-                                        **process_counters(pid)})
+            snapshot("final_idle")
             record["shutdown_seconds"] = client.shutdown()
             record["completed"] = True
         except Exception as error:
@@ -125,10 +139,14 @@ def main() -> int:
     parser.add_argument("--seconds", type=int, default=1800)
     parser.add_argument("--requests", type=int, default=500)
     parser.add_argument("--worker-arg", action="append", default=[])
+    parser.add_argument("--mixed", action="store_true", help="Include medium requests and cycle all installed voices.")
+    parser.add_argument("--memory", action="store_true", help="Sample managed memory from a POC 07 worker.")
     args = parser.parse_args()
     if args.seconds < 1 or args.requests < 1:
         parser.error("--seconds and --requests must be positive.")
-    soak(args.bundle, args.output, args.seconds, args.requests, args.worker_arg)
+    if args.memory:
+        args.worker_arg.append("--memory-diagnostics")
+    soak(args.bundle, args.output, args.seconds, args.requests, args.worker_arg, mixed=args.mixed, memory=args.memory)
     print(args.output)
     return 0
 

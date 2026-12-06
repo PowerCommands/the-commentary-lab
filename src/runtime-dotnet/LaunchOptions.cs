@@ -5,8 +5,11 @@ using Microsoft.ML.OnnxRuntime;
 
 namespace CommentaryLab.Runtime;
 
+internal enum CpuArenaMode { Enabled, Disabled, Reclaim }
+
 internal sealed record LaunchOptions(string ModelDirectory, string Manifest, string? PronunciationDictionary, int IntraThreads,
-    int InterThreads, ExecutionMode Execution, GraphOptimizationLevel Graph, bool Spin)
+    int InterThreads, ExecutionMode Execution, GraphOptimizationLevel Graph, bool Spin, CpuArenaMode CpuArena,
+    bool MemoryDiagnostics)
 {
     public const string Usage = """
         Usage: CommentaryWorker [--model-dir DIR] [--manifest FILE] [--model model.onnx]
@@ -14,6 +17,7 @@ internal sealed record LaunchOptions(string ModelDirectory, string Manifest, str
                [--cpu-profile default|low-impact|balanced|performance]
                [--intra-threads N] [--inter-threads N] [--execution sequential|parallel]
                [--graph disabled|basic|extended|all] [--spin|--no-spin]
+               [--cpu-arena enabled|disabled|reclaim] [--memory-diagnostics]
         """;
 
     public static LaunchOptions Parse(string[] args)
@@ -25,6 +29,8 @@ internal sealed record LaunchOptions(string ModelDirectory, string Manifest, str
         int? intra = null;
         int inter = 0;
         bool? spin = null;
+        var arena = CpuArenaMode.Reclaim;
+        bool memoryDiagnostics = false;
         var execution = ExecutionMode.ORT_SEQUENTIAL;
         var graph = GraphOptimizationLevel.ORT_ENABLE_ALL;
         for (int index = 0; index < args.Length; index++)
@@ -48,6 +54,16 @@ internal sealed record LaunchOptions(string ModelDirectory, string Manifest, str
                 case "--inter-threads": inter = Threads(Value(), 0, key); break;
                 case "--spin": spin = true; break;
                 case "--no-spin": spin = false; break;
+                case "--cpu-arena":
+                    arena = Value() switch
+                    {
+                        "enabled" => CpuArenaMode.Enabled,
+                        "disabled" => CpuArenaMode.Disabled,
+                        "reclaim" => CpuArenaMode.Reclaim,
+                        _ => throw new ArgumentException("Select enabled, disabled, or reclaim for the CPU memory arena."),
+                    };
+                    break;
+                case "--memory-diagnostics": memoryDiagnostics = true; break;
                 case "--execution":
                     execution = Value() switch
                     {
@@ -87,7 +103,7 @@ internal sealed record LaunchOptions(string ModelDirectory, string Manifest, str
         };
         return new LaunchOptions(Path.GetFullPath(modelDirectory), Path.GetFullPath(manifest),
             dictionary is null ? null : Path.GetFullPath(dictionary),
-            intra ?? presetThreads, inter, execution, graph, spin ?? (preset == "default"));
+            intra ?? presetThreads, inter, execution, graph, spin ?? (preset == "default"), arena, memoryDiagnostics);
     }
 
     private static int Threads(string value, int minimum, string key) =>
@@ -102,6 +118,7 @@ internal sealed record LaunchOptions(string ModelDirectory, string Manifest, str
             InterOpNumThreads = InterThreads,
             ExecutionMode = Execution,
             GraphOptimizationLevel = Graph,
+            EnableCpuMemArena = CpuArena != CpuArenaMode.Disabled,
             LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR,
         };
         foreach (string pool in new[] { "intra", "inter" })

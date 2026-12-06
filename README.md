@@ -2,7 +2,7 @@
 
 A proof-of-concept project that tests how speech synthesis and AI can be combined to create a commentator, presenter, narrator, or similar spoken persona.
 
-> **Status: POC 06 – Conditional go for technical integration.** The self-contained Windows x64 worker supports application pronunciation dictionaries and protocol v1. The ZIP is a local qualification candidate. See the [phase report](docs/phases/POC-006-native-runtime-qualification-and-release-readiness.md) for the measured results and remaining release gates.
+> **Status: POC 07 – Conditional go for local integration.** The self-contained Windows x64 worker supports 28 English voices, application pronunciation dictionaries and protocol v1. The serviced build passed the short mixed probe and developer-machine checks. Its planned one-hour measurement stopped after about 51 minutes, and its all-profile host benchmark did not start. The four-hour endurance test is no longer an acceptance requirement. The versioned ZIP remains an internal candidate with public release gates recorded in the [POC 07 report](docs/phases/POC-007-final-runtime-hardening-and-distribution-qualification.md).
 
 ## Objectives
 
@@ -48,6 +48,7 @@ The full development guidelines are in [AGENTS.md](AGENTS.md).
 | Model optimization and runtime performance | POC 04 compares model precision, CPU scheduling, runtime footprint, and host coexistence. |
 | Python-free native runtime | POC 05 adds a .NET 10 Windows x64 worker and compares it with the Python FP32 reference. |
 | Native runtime qualification | POC 06 tests the native worker with pronunciation dictionaries, extended distribution checks, and an external host contract. |
+| Final runtime hardening | POC 07 adds response-pipe recovery, CPU arena reclamation for large chunks, a serviced ONNX Runtime package and build SDK, and a versioned Windows ZIP with a software bill of materials. |
 | Language models, dynamic text, commentary orchestration | Future research |
 
 ## Architecture vision
@@ -226,7 +227,7 @@ The private worker accepts `--cpu-profile low-impact`, `--cpu-profile balanced`,
 
 ## POC 05 Python-free Windows worker
 
-Build from the repository root with the pinned .NET SDK 10.0.201 and the [CPU development environment and local models](#getting-started). The fetch step accesses the pinned sources. Build and verification use local inputs.
+These historical commands use the POC 05 source revision, .NET SDK 10.0.201 and the [CPU development environment and local models](#getting-started). The fetch step accesses the pinned sources. Build and verification use local inputs. Use the [current build guide](docs/architecture/windows-distribution.md#reproduce-the-build) for POC 07.
 
 ```powershell
 $python = '.\.venv\Scripts\python.exe'
@@ -258,7 +259,7 @@ See the [phase report](docs/phases/POC-005-python-free-native-dotnet-runtime.md)
 
 ## POC 06 native runtime qualification
 
-See the [Windows build and validation guide](docs/architecture/windows-distribution.md) for the candidate ZIP and a PowerShell-only clean-machine procedure. A host launches `CommentaryWorker.exe`, waits for `ready`, and streams protocol v1 JSON Lines over redirected pipes. Use an explicit `--cpu-profile balanced` for general-purpose integration. To give an installation its own English pronunciations, pass a local UTF-8 JSON file with `--pronunciation-dictionary`. See the [dictionary format](docs/architecture/runtime-protocol.md#application-pronunciation-dictionary) and [C# example](examples/runtime-csharp/README.md).
+The [POC 06 report](docs/phases/POC-006-native-runtime-qualification-and-release-readiness.md) records the baseline distribution and qualification commands. A host launches `CommentaryWorker.exe`, waits for `ready`, and streams protocol v1 JSON Lines over redirected pipes. Use an explicit `--cpu-profile balanced` for general-purpose integration. To give an installation its own English pronunciations, pass a local UTF-8 JSON file with `--pronunciation-dictionary`. See the [dictionary format](docs/architecture/runtime-protocol.md#application-pronunciation-dictionary) and [C# example](examples/runtime-csharp/README.md).
 
 ```powershell
 $python = '.\.venv\Scripts\python.exe'
@@ -273,6 +274,12 @@ Invoke-Item output/audio/poc-06/blind.html
 ```
 
 The identified page includes the Python reference, the POC 05 native worker, and the POC 06 candidate with exact-input and example dictionary tracks. The [release review](THIRD_PARTY_NOTICES.md#poc-06-redistribution-assessment) describes the commercial redistribution gates.
+
+## POC 07 final runtime hardening
+
+The internal Windows x64 candidate is `output/distribution/poc-07/commentary-lab-0.1.0-poc.7.1-win-x64-internal.zip`. Build from the pinned SDK and local inputs, and verify the checksum and inventory before extracting. The archive includes the self-contained runtime, language resources, FP32 model, 28 voices and a CycloneDX SBOM. The worker runs offline under an ordinary Windows user account. [Build and clean-machine procedure](docs/architecture/windows-distribution.md)
+
+Use the [application and Unity integration guide](docs/architecture/windows-host-integration.md) and [C# example](examples/runtime-csharp/README.md) to start the worker as a separate process. The serviced candidate listening page is `output/audio/poc-07-onnx-1.32/index.html`. Use `blind.html` for differing same-input native comparisons. [Qualification measurements](docs/benchmarks/2026-12-06-kokoro-final-runtime-qualification.md) · [Dependency and redistribution gates](docs/architecture/runtime-dependency-assessment.md)
 
 ## Contributing
 

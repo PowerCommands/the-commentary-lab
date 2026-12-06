@@ -7,7 +7,8 @@ using System.Text.RegularExpressions;
 namespace CommentaryLab.Runtime;
 
 internal sealed class Worker(string[] voices,
-    Func<SpeechRequest, CancellationToken, Dictionary<string, object?>> render, Protocol protocol)
+    Func<SpeechRequest, CancellationToken, Dictionary<string, object?>> render, Protocol protocol,
+    bool memoryDiagnostics = false)
 {
     public const int QueueCapacity = 4;
     private static readonly Regex RequestId = new(@"\A[A-Za-z0-9._-]{1,64}\z");
@@ -25,10 +26,24 @@ internal sealed class Worker(string[] voices,
     public void Serve(Stream input)
     {
         string? shutdown = null;
-        var renderer = new Thread(RenderQueue) { Name = "synthesis" };
-        renderer.Start();
+        // A host can drop stdout while leaving stdin open. Let the process exit
+        // after synthesis has unwound even if a command read remains blocked.
+        var commands = new Thread(() => shutdown = ReadCommands(input))
+            { Name = "commands", IsBackground = true };
+        commands.Start();
+        RenderQueue();
+        if (outputFailed)
+            throw new IOException("The host disconnected from the worker pipes.");
+        commands.Join();
+        if (shutdown is not null)
+            protocol.Send("stopped", shutdown);
+    }
+
+    private string? ReadCommands(Stream input)
+    {
+        string? shutdown = null;
         var bytes = new byte[Protocol.MaxLine];
-        using var buffered = new BufferedStream(input);
+        using var buffered = new BufferedStream(input, 4096);
         try
         {
             int length;
@@ -47,7 +62,6 @@ internal sealed class Worker(string[] voices,
                     try
                     {
                         using var request = Protocol.Parse(bytes.AsMemory(0, length));
-                        // Keep the document alive during dispatch while the line buffer is reused.
                         fields = Protocol.Fields(request.RootElement.Clone());
                     }
                     catch (Exception error) when (error is JsonException or DecoderFallbackException or InvalidOperationException)
@@ -65,7 +79,6 @@ internal sealed class Worker(string[] voices,
         {
             lock (gate)
                 FailOutput();
-            throw;
         }
         finally
         {
@@ -74,12 +87,8 @@ internal sealed class Worker(string[] voices,
                 closing = true;
                 Monitor.Pulse(gate);
             }
-            renderer.Join();
         }
-        if (outputFailed)
-            throw new IOException("The host closed the response pipe.");
-        if (shutdown is not null)
-            protocol.Send("stopped", shutdown);
+        return shutdown;
     }
 
     private string? Dispatch(Dictionary<string, JsonElement> fields)
@@ -112,6 +121,19 @@ internal sealed class Worker(string[] voices,
                 health["active"] = active is not null;
                 health["queued"] = pending.Count;
                 health["queue_capacity"] = QueueCapacity;
+                if (memoryDiagnostics)
+                {
+                    var gc = GC.GetGCMemoryInfo();
+                    health["memory"] = new Dictionary<string, long>
+                    {
+                        ["managed_bytes"] = GC.GetTotalMemory(forceFullCollection: false),
+                        ["managed_heap_bytes_at_last_gc"] = gc.HeapSizeBytes,
+                        ["managed_committed_bytes"] = gc.TotalCommittedBytes,
+                        ["managed_fragmented_bytes_at_last_gc"] = gc.FragmentedBytes,
+                        ["managed_allocated_bytes_total"] = GC.GetTotalAllocatedBytes(),
+                        ["gen2_collections"] = GC.CollectionCount(2),
+                    };
+                }
                 protocol.Send("health", id, health);
                 break;
             case "voices" when fields.Count == 0:

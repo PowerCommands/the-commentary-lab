@@ -1,6 +1,7 @@
 // Copyright 2027 PowerCommands
 // SPDX-License-Identifier: Apache-2.0
 using System.Buffers.Binary;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using CommentaryLab.Runtime;
@@ -16,6 +17,53 @@ Check("Frame and recover after an oversized line", () =>
     Assert(Protocol.ReadLine(input, buffer) == 0);
     Throws<DecoderFallbackException>(() => Protocol.Parse(new byte[] { 0xff }));
     Throws<JsonException>(() => Protocol.Parse("[]"u8.ToArray()));
+});
+Check("Publish a complete Base64 WAV across streamed JSON segments", () =>
+{
+    using var output = new MemoryStream();
+    var protocol = new Protocol(output);
+    byte[] wav = Enumerable.Range(0, 60_001).Select(index => (byte)(index % 256)).ToArray();
+    protocol.Send("completed", "wav", new() { ["wav_base64"] = wav, ["after_audio"] = true });
+    protocol.Send("stopped", "stop");
+    string[] lines = Encoding.UTF8.GetString(output.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+    using var result = JsonDocument.Parse(lines[0]);
+    Assert(result.RootElement.GetProperty("wav_base64").GetBytesFromBase64().SequenceEqual(wav));
+    Assert(result.RootElement.GetProperty("after_audio").GetBoolean());
+    Assert(lines[1] == """{"event":"stopped","id":"stop"}""");
+});
+Check("Verify local asset identity and reject malformed manifest paths", () =>
+{
+    DirectoryInfo root = Directory.CreateTempSubdirectory("commentary-assets-");
+    try
+    {
+        var assets = new Dictionary<string, byte[]>
+        {
+            [Assets.Model] = [1], [Assets.Tokenizer] = [2], ["voices/af_heart.bin"] = new byte[Kokoro.VoiceBytes],
+        };
+        foreach (var (relative, data) in assets)
+        {
+            string path = Path.Combine(root.FullName, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllBytes(path, data);
+        }
+        string manifest = Path.Combine(root.FullName, "checksums.txt");
+        string rows = string.Join('\n', assets.Select(asset =>
+            $"{Convert.ToHexString(SHA256.HashData(asset.Value))}  {asset.Key}"));
+        File.WriteAllText(manifest, rows, Encoding.UTF8);
+        Assert(Assets.Verify(root.FullName, manifest).Voices.SequenceEqual(["af_heart"]));
+        foreach (string invalid in new[] { "../tokenizer.json", "onnx//model.onnx", "NUL.txt", "tokenizer.json. ",
+                                           "VOICE/../tokenizer.json", "tokenizer.json:data" })
+        {
+            File.WriteAllText(manifest, new string('0', 64) + "  " + invalid);
+            Throws<InvalidDataException>(() => Assets.Verify(root.FullName, manifest));
+        }
+        File.WriteAllBytes(manifest, new byte[256 * 1024 + 1]);
+        Throws<InvalidDataException>(() => Assets.Verify(root.FullName, manifest));
+    }
+    finally
+    {
+        root.Delete(recursive: true);
+    }
 });
 Check("Apply expression defaults and segment overrides", () =>
 {
@@ -157,6 +205,7 @@ namespace CommentaryLab.Runtime
     {
         public const int SampleRate = 24000;
         public const int MaxChunk = 400;
+        public const int VoiceBytes = 510 * 256 * sizeof(float);
 
         public float[] Infer(string chunk, string voice, float speed) =>
             throw new InvalidOperationException("Unit tests cannot call the model.");

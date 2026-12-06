@@ -6,13 +6,15 @@
     <TargetFramework>net10.0</TargetFramework>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>true</SelfContained>
+    <Version>0.1.0-poc.7.1</Version>
     <RuntimeFrameworkVersion>10.0.15</RuntimeFrameworkVersion>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="[1.23.0]" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="[1.32.0]" />
   </ItemGroup>
 </Project>

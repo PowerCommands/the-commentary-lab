@@ -1,13 +1,44 @@
 // Copyright 2027 PowerCommands
 // SPDX-License-Identifier: Apache-2.0
 using System.Diagnostics;
+using System.IO.Pipes;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Win32.SafeHandles;
 
 namespace CommentaryLab.Runtime;
 
 internal static class Program
 {
+    private const uint ApplicationDirectory = 0x0200;
+    private const uint SystemDirectory = 0x0800;
+    private const int StandardOutputHandle = -11;
+    private const uint PipeFileType = 3;
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetDefaultDllDirectories(uint flags);
+
+    [DllImport("kernel32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern IntPtr GetStdHandle(int standardHandle);
+
+    [DllImport("kernel32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern uint GetFileType(IntPtr handle);
+
+    private static Stream OpenProtocolOutput()
+    {
+        var handle = GetStdHandle(StandardOutputHandle);
+        // Windows ConsoleStream treats a broken output pipe as a successful write.
+        // PipeStream reports the disconnect so the worker can retire pending work.
+        return GetFileType(handle) == PipeFileType
+            ? new AnonymousPipeClientStream(PipeDirection.Out, new SafePipeHandle(handle, ownsHandle: false))
+            : Console.OpenStandardOutput();
+    }
+
     public static int Main(string[] args)
     {
         LaunchOptions options;
@@ -33,7 +64,7 @@ internal static class Program
         Environment.SetEnvironmentVariable("UCCHARAN_DATA_DIR", null);
 
         using Stream input = Console.OpenStandardInput();
-        using Stream output = Console.OpenStandardOutput();
+        using Stream output = OpenProtocolOutput();
         var wire = new Protocol(output);
         try
         {
@@ -70,6 +101,9 @@ internal static class Program
         {
             try
             {
+                if (!SetDefaultDllDirectories(ApplicationDirectory | SystemDirectory))
+                    throw new System.ComponentModel.Win32Exception(Marshal.GetLastPInvokeError(),
+                        "Could not restrict the worker DLL search path.");
                 engine = new Kokoro(assets, options);
                 loaded = timer.Elapsed.TotalSeconds;
                 PronunciationDictionary dictionary;
@@ -105,7 +139,8 @@ internal static class Program
             ready["model_load_seconds"] = loaded - verified;
             ready["language_init_seconds"] = timer.Elapsed.TotalSeconds - loaded;
             wire.Send("ready", null, ready);
-            new Worker(assets.Voices, new SpeechRenderer(engine, frontend).Render, wire).Serve(input);
+            new Worker(assets.Voices, new SpeechRenderer(engine, frontend).Render, wire,
+                options.MemoryDiagnostics).Serve(input);
             return 0;
         }
         finally

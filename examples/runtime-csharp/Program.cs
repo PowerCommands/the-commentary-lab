@@ -3,6 +3,7 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
+using System.Threading.Channels;
 
 if (args.Length is < 2 or > 3)
 {
@@ -15,6 +16,7 @@ string nativeWorker = Path.Combine(root, "CommentaryWorker.exe");
 bool useNative = File.Exists(nativeWorker);
 var start = new ProcessStartInfo(useNative ? nativeWorker : Path.Combine(root, "python", "python.exe"))
 {
+    WorkingDirectory = Path.GetTempPath(),
     UseShellExecute = false,
     CreateNoWindow = true,
     RedirectStandardInput = true,
@@ -34,26 +36,38 @@ if (!useNative)
     start.ArgumentList.Add("-B");
     start.ArgumentList.Add(Path.Combine(root, "worker.py"));
 }
-else if (args.Length == 3)
+else
 {
-    start.ArgumentList.Add("--pronunciation-dictionary");
-    start.ArgumentList.Add(Path.GetFullPath(args[2]));
+    start.ArgumentList.Add("--cpu-profile");
+    start.ArgumentList.Add("balanced");
+    if (args.Length == 3)
+    {
+        start.ArgumentList.Add("--pronunciation-dictionary");
+        start.ArgumentList.Add(Path.GetFullPath(args[2]));
+    }
 }
 using var worker = new Process { StartInfo = start };
-using var requestDeadline = new CancellationTokenSource(TimeSpan.FromMinutes(2));
-var ct = requestDeadline.Token;
+// This demo submits three jobs and keeps the response pump running through exit.
+var responses = Channel.CreateUnbounded<string>(new() { SingleWriter = true, SingleReader = true });
 Task? diagnostics = null;
+Task? stdout = null;
 bool started = false;
 try
 {
-    started = await Task.Run(worker.Start, ct);
+    using var startupDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+    started = await Task.Run(worker.Start, startupDeadline.Token);
     diagnostics = worker.StandardError.BaseStream.CopyToAsync(Console.OpenStandardError());
-    await ExpectAsync("starting", null, ct);
-    JsonElement ready = await ExpectAsync("ready", null, ct);
+    stdout = Task.Run(PumpResponsesAsync);
+    await ExpectAsync("starting", null, startupDeadline.Token);
+    JsonElement ready = await ExpectAsync("ready", null, startupDeadline.Token);
     if (ready.GetProperty("protocol").GetInt32() != 1)
         throw new InvalidDataException("This example requires protocol version 1.");
+    if (ready.GetProperty("sample_rate").GetInt32() != 24000)
+        throw new InvalidDataException("Expected 24 kHz audio from the worker.");
     Console.WriteLine($"Ready. Runtime {ready.GetProperty("version").GetString()}.");
 
+    using var requestDeadline = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+    var ct = requestDeadline.Token;
     await SendAsync(new { op = "voices", id = "voices-1" }, ct);
     var voices = (await ExpectAsync("voices", "voices-1", ct)).GetProperty("voices");
     Console.WriteLine("Voices: " + string.Join(", ", voices.EnumerateArray().Select(v => v.GetString())));
@@ -73,10 +87,12 @@ try
     await File.WriteAllBytesAsync(output, wav, ct);
     Console.WriteLine($"Received {wav.Length} WAV bytes.");
 
-    await SendAsync(new { op = "shutdown", id = "stop-1" }, ct);
-    await ExpectAsync("shutting_down", "stop-1", ct);
-    await ExpectAsync("stopped", "stop-1", ct);
-    await worker.WaitForExitAsync(ct);
+    using var shutdownDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+    var stop = shutdownDeadline.Token;
+    await SendAsync(new { op = "shutdown", id = "stop-1" }, stop);
+    await ExpectAsync("shutting_down", "stop-1", stop);
+    await ExpectAsync("stopped", "stop-1", stop);
+    await worker.WaitForExitAsync(stop);
     return worker.ExitCode;
 }
 catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException or
@@ -94,7 +110,6 @@ finally
         using var drainDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         try
         {
-            await worker.StandardOutput.ReadToEndAsync(drainDeadline.Token);
             await worker.WaitForExitAsync(drainDeadline.Token);
         }
         catch (OperationCanceledException)
@@ -106,6 +121,22 @@ finally
     }
     if (diagnostics is not null)
         await diagnostics;
+    if (stdout is not null)
+        await stdout;
+}
+
+async Task PumpResponsesAsync()
+{
+    try
+    {
+        while (await worker.StandardOutput.ReadLineAsync().ConfigureAwait(false) is { } line)
+            responses.Writer.TryWrite(line);
+        responses.Writer.Complete();
+    }
+    catch (IOException error)
+    {
+        responses.Writer.Complete(error);
+    }
 }
 
 async Task SendAsync(object message, CancellationToken token)
@@ -127,8 +158,15 @@ async Task<JsonElement> ExpectAsync(string expected, string? id, CancellationTok
 
 async Task<JsonElement> ReadAsync(CancellationToken token)
 {
-    string line = await worker.StandardOutput.ReadLineAsync(token)
-        ?? throw new IOException("The worker exited before sending the expected response.");
+    string line;
+    try
+    {
+        line = await responses.Reader.ReadAsync(token);
+    }
+    catch (ChannelClosedException error)
+    {
+        throw new IOException("The worker exited or closed its response pipe before replying.", error);
+    }
     using var document = JsonDocument.Parse(line);
     return document.RootElement.Clone();
 }

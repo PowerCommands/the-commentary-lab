@@ -8,6 +8,8 @@ This directory contains curated benchmark reports that are intended for publicat
 - [Kokoro-82M model and CPU optimization on Windows](2026-12-06-kokoro-runtime-optimization.md)
 - [Kokoro-82M FP32 in the Python and .NET Windows workers](2026-12-06-kokoro-dotnet-runtime.md)
 - [Kokoro-82M native runtime qualification](2026-12-06-kokoro-native-runtime-qualification.md)
+- [Kokoro-82M final runtime qualification](2026-12-06-kokoro-final-runtime-qualification.md)
+- [Native runtime memory investigation](2026-12-06-native-runtime-memory-investigation.md)
 
 ## Naming
 

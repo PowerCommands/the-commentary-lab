@@ -33,13 +33,15 @@ Use `--intra-threads` for the intra-operation thread count, `--inter-threads` to
 
 The archive selects its packaged graph at startup. For an external asset directory, `--model` selects the ONNX filename under its `onnx/` directory, and `--manifest` supplies the checksum manifest covering that graph, tokenizer, and voice packs. The .NET worker supports only the reference `model.onnx`. Start a fresh worker to change CPU or model settings. CPU profiles are startup arguments. Synthesis request profiles continue to express delivery settings in protocol v1.
 
+The POC 07 native worker asks ONNX Runtime to reclaim unused CPU arena regions after inference on chunks of 250 phones or more. This retains arena reuse on ordinary requests. Native launch option `--cpu-arena enabled` keeps the standard arena policy, and `--cpu-arena disabled` uses direct CPU allocation for diagnostics. `--memory-diagnostics` adds a `memory` object to native `health` replies with current managed bytes, total allocation and Gen 2 collection count, plus heap, committed and fragmented bytes at the last GC. It does not force collection. These options require a new worker process.
+
 ## Requests and responses
 
 Pipe stdin and stdout. Drain stderr separately for diagnostics. Send one UTF-8 JSON object per line, terminated by LF or CRLF. Responses are UTF-8 JSON objects, with LF delimiters and escaped non-ASCII characters. The worker sends `starting` immediately, then `ready` after verification, CPU model load, and English frontend preparation. An integrity or initialization error has a null ID and is followed by exit status 1. Wait for readiness before issuing commands. Protocol and runtime versions are separate fields.
 
 ```json
-{"event":"starting","id":null,"version":"0.1.0.dev0","protocol":1}
-{"event":"ready","id":null,"version":"0.1.0.dev0","protocol":1,"sample_rate":24000,"queue_capacity":4,"asset_verification_seconds":0.3,"model_load_seconds":0.8,"language_init_seconds":1.5}
+{"event":"starting","id":null,"version":"0.1.0-poc.7.1","protocol":1}
+{"event":"ready","id":null,"version":"0.1.0-poc.7.1","protocol":1,"sample_rate":24000,"queue_capacity":4,"asset_verification_seconds":0.3,"model_load_seconds":0.8,"language_init_seconds":1.5}
 ```
 
 Use a unique `id` per command, with 1–64 ASCII letters, digits, dots, underscores or hyphens. Responses echo the command ID. Correlate by ID because control replies can arrive while a different synthesis request is running. Hosts should use one writer and continuously read both child output streams. An ID that is already queued or active yields a null-ID `duplicate_id` error so the original request retains its terminal response.
@@ -101,3 +103,5 @@ Error codes are `invalid_json`, `line_too_large`, `invalid_request`, `duplicate_
 - Use separate deadlines for startup, per-job completion, and shutdown. Choose them with the launch and synthesis distributions on target hardware. Completion can include waiting behind up to four other jobs. A cancellation command and its target have different IDs. Its acknowledgment can arrive while a native inference call is still running.
 - On normal shutdown, stop submitting new jobs and drain through `stopped`. On deliberate stdin closure, keep draining stdout until the child exits. If the child exits unexpectedly or its pipe breaks, fail all outstanding requests. Its queue and process-local state are lost. Relaunch with the same trusted configuration only after the old process has exited, await a new `ready`, then rediscover voices. Retry only requests the host still wants and has yet to play.
 - Limit process restarts after repeated initialization failures and surface stderr to the host diagnostic channel. If both stdout and stderr are drained and the child still exceeds the shutdown deadline, terminate it and close the pipes. Each child owns its ONNX session and memory, so budget for additional CPU and working set before starting multiple workers.
+- On the POC 07 worker, closing just the host's read end of stdout causes the next attempted protocol write to end the worker with status 1. Pending work is retired and any running native inference can finish before exit. On an idle child, close stdin or send `shutdown` to end the process.
+- Use a trusted installation directory, parent directories, local model directory, manifest and process environment. POC 07 checks a 256 KiB UTF-8 manifest and rejects device paths, traversal, and reparse points at the supplied model root and manifest and within its asset entries. Protect the install tree and customized asset sources from concurrent changes. The worker limits default Windows DLL lookup to the application and system directories after the .NET host has started.

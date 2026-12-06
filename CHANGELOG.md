@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- POC 07 – Versioned internal Windows x64 archive with a CycloneDX SBOM, clean-machine PowerShell checks, application and Unity integration guidance, and repeatable memory and audio qualification.
 - POC 06 – Native pronunciation dictionaries with accent-specific entries, bounded startup validation, and local ZIP qualification checks. Includes a listening comparison, clean-machine procedure, and integration and redistribution documentation.
 - POC 05 – Self-contained Windows x64 .NET 10 FP32 worker, local ZIP with SHA-256 sidecar, English frontend and inference comparisons, and native runtime validation.
 - POC 04 – CPU execution profiles, explicit experimental ONNX model selection, optional package test-suite trimming, host coexistence and sustained-run measurements, and identified and blind listening comparisons.
@@ -27,6 +28,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- The native worker reclaims unused ONNX CPU arena regions after large chunks and writes Base64 audio in bounded segments. Its startup verifies bounded UTF-8 manifests and restricts default DLL lookup after the .NET host starts.
+- The native build pins .NET SDK 10.0.404 and checks package DLLs against the pinned NuGet payloads. The C# sample drains both redirected output streams throughout the process lifetime.
+- The serviced internal candidate uses signed ONNX Runtime 1.32.0 and records the exact ONNX Runtime and Eigen source locations and digests.
 - The native frontend corrects common readings of Siobhan, Saoirse and street names such as St. James Street. The C# sample exercises asynchronous queueing, cancellation, and custom pronunciation.
 - The C# host example can launch either extracted worker package.
 - PCM conversion reuses its temporary float buffer. The worker releases completed response buffers when publication ends.
@@ -35,3 +39,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - License changed from the GNU General Public License v3.0 to the Apache License, Version 2.0. `LICENSE` now contains the unmodified Apache-2.0 text.
 - `.gitignore`: added rules for Python development, virtual environments, secrets, machine-specific configuration, model weights, generated audio, local output, temporary files, and logs. The existing Visual Studio rules are kept.
 - `README.md`: replaced the initial placeholder with a full project description.
+
+### Fixed
+
+- The Windows native worker exits when its response pipe closes during a write, even if the host keeps stdin open.

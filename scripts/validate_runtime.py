@@ -11,9 +11,11 @@ import shutil
 import subprocess
 import wave
 import zipfile
+from ctypes import wintypes
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Timer
 
 from commentary_lab.worker import verify_assets
 
@@ -71,6 +73,40 @@ def _network_endpoints(client: RuntimeClient) -> list[str]:
             and line.split()[0] in {"TCP", "UDP"}]
 
 
+def _child_processes(pid: int) -> list[int]:
+    class ProcessEntry(ctypes.Structure):
+        _fields_ = [
+            ("size", wintypes.DWORD), ("usage", wintypes.DWORD), ("pid", wintypes.DWORD),
+            ("heap", ctypes.c_size_t), ("module", wintypes.DWORD), ("threads", wintypes.DWORD),
+            ("parent", wintypes.DWORD), ("priority", wintypes.LONG), ("flags", wintypes.DWORD),
+            ("name", wintypes.WCHAR * 260),
+        ]
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    kernel.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    for action in (kernel.Process32FirstW, kernel.Process32NextW):
+        action.argtypes = [wintypes.HANDLE, ctypes.POINTER(ProcessEntry)]
+        action.restype = wintypes.BOOL
+    snapshot = kernel.CreateToolhelp32Snapshot(2, 0)  # TH32CS_SNAPPROCESS
+    if snapshot == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        process = ProcessEntry(ctypes.sizeof(ProcessEntry))
+        children = []
+        found = kernel.Process32FirstW(snapshot, ctypes.byref(process))
+        while found:
+            if process.parent == pid:
+                children.append(process.pid)
+            found = kernel.Process32NextW(snapshot, ctypes.byref(process))
+        if ctypes.get_last_error() != 18:  # ERROR_NO_MORE_FILES
+            raise ctypes.WinError(ctypes.get_last_error())
+        return children
+    finally:
+        kernel.CloseHandle(snapshot)
+
+
 def _dotnet_protocol(client: RuntimeClient, ordinary: dict, wav: bytes) -> dict:
     client.send_raw(b" " * (64 * 1024) + b"\n")
     _, oversized = client.expect("error")
@@ -107,6 +143,7 @@ def _exercise_worker(install: Path, cwd: Path, arguments: tuple[str, ...], dicti
         if len(expected_voices) != 28 or sorted(inventory["voices"]) != expected_voices:
             raise ValueError("The installed voice catalogue is incomplete.")
         endpoints_at_ready = _network_endpoints(client) if dotnet else []
+        children_at_ready = _child_processes(client.process.pid) if dotnet else []
 
         invalid = client.send("synthesize", voice="unknown", text="Hello.")
         _, error = client.expect("error", invalid)
@@ -142,6 +179,8 @@ def _exercise_worker(install: Path, cwd: Path, arguments: tuple[str, ...], dicti
             native = _dotnet_modules(client, install)
             if endpoints_at_ready or _network_endpoints(client):
                 raise ValueError("The worker had a TCP or UDP endpoint during local validation.")
+            if children_at_ready or _child_processes(client.process.pid):
+                raise ValueError("The worker had a child process during local validation.")
 
         speech = {"voice": "am_michael", "text": "The queue is ready."}
         requests = [client.send("synthesize", **speech) for _ in range(3)]
@@ -214,23 +253,108 @@ def _invalid_dictionaries(install: Path, cwd: Path, arguments: tuple[str, ...]) 
     return list(samples)
 
 
-def _broken_response_pipe(install: Path, cwd: Path, arguments: tuple[str, ...]) -> int:
+def _broken_response_pipe(install: Path, cwd: Path, arguments: tuple[str, ...], *, hardened: bool) -> int:
     # A host that disconnects immediately must not leave the child running.
     command = [str(install / "CommentaryWorker.exe"), *arguments]
     with subprocess.Popen(command, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL) as child:
         child.stdout.close()
         try:
-            child.stdin.close()
+            if not hardened:
+                child.stdin.close()
             status = child.wait(timeout=20)
-            # Windows console streams can discard a write to a closed pipe.
-            if status not in (0, 1):
+            if status not in ((1,) if hardened else (0, 1)):
                 raise ValueError(f"The disconnected worker exited with unexpected status {status}.")
             return status
         finally:
             if child.poll() is None:
                 child.kill()
                 child.wait()
+
+
+def _worker_loss(install: Path, cwd: Path, arguments: tuple[str, ...]) -> None:
+    command = [str(install / "CommentaryWorker.exe"), *arguments]
+    with subprocess.Popen(command, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as child:
+        deadline = Timer(120, child.kill)
+        deadline.start()
+        try:
+            for event in ("starting", "ready"):
+                if json.loads(child.stdout.readline())["event"] != event:
+                    raise ValueError(f"Expected {event} before the output-only disconnect.")
+            child.stdin.write(b'{"id":"job","op":"synthesize","voice":"af_heart","text":"Hello."}\n')
+            child.stdin.flush()
+            if json.loads(child.stdout.readline())["event"] != "accepted":
+                raise ValueError("The disconnection test synthesis was not accepted.")
+            child.stdout.close()
+            if child.wait(timeout=20) != 1:
+                raise ValueError("The worker failed to exit after a response-only pipe disconnect.")
+        finally:
+            deadline.cancel()
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+
+    with RuntimeClient(install, cwd=cwd, isolated=True, arguments=arguments) as client:
+        client.expect("starting")
+        client.expect("ready")
+        client.process.kill()
+        try:
+            client.receive()
+        except ValueError:
+            if not client.process.returncode:
+                raise
+        else:
+            raise ValueError("The host did not detect unexpected worker termination.")
+    with RuntimeClient(install, cwd=cwd, isolated=True, arguments=arguments) as client:
+        client.expect("starting")
+        client.expect("ready")
+        _, wav = client.synthesize(text="Recovery verified.", voice="af_heart")
+        _validate_wav(wav)
+        client.shutdown()
+
+
+def _invalid_manifests(install: Path, cwd: Path, arguments: tuple[str, ...]) -> list[str]:
+    manifest = cwd / "invalid-sha256.txt"
+    checksum = b"0" * 64
+    inputs = {"oversized": b" " * (256 * 1024 + 1), "invalid_utf8": b"\xff", "traversal": checksum + b" ../tokenizer.json",
+              "device_name": checksum + b" NUL.txt", "invalid_digest": b"t" * 64 + b" tokenizer.json"}
+    for name, data in inputs.items():
+        manifest.write_bytes(data)
+        with RuntimeClient(install, cwd=cwd, isolated=True,
+                           arguments=(*arguments, "--manifest", str(manifest))) as client:
+            client.expect("starting")
+            _, error = client.expect("error")
+            if error["code"] != "asset_verification_failed" or client.process.wait(timeout=20) != 1:
+                raise ValueError(f"Startup did not reject the {name} checksum manifest.")
+    return list(inputs)
+
+
+def _reparse_points(install: Path, cwd: Path, arguments: tuple[str, ...]) -> None:
+    model_root = cwd / "reparse-models"
+    model_root.mkdir()
+    launcher = _system_tool("WindowsPowerShell/v1.0/powershell.exe")
+    for junction, target, configured_root in (
+        (cwd / "reparse-root", install / "models", cwd / "reparse-root"),
+        (model_root / "onnx", install / "models/onnx", model_root),
+    ):
+        environment = dict(os.environ, COMMENTARY_TEST_LINK=str(junction), COMMENTARY_TEST_TARGET=str(target))
+        subprocess.run(
+            [str(launcher), "-NoProfile", "-NonInteractive", "-Command",
+             "New-Item -ItemType Junction -Path $env:COMMENTARY_TEST_LINK -Target $env:COMMENTARY_TEST_TARGET"],
+            env=environment, check=True, stdout=subprocess.DEVNULL, timeout=30,
+        )
+        try:
+            with RuntimeClient(install, cwd=cwd, isolated=True,
+                               arguments=(*arguments, "--model-dir", str(configured_root))) as client:
+                client.expect("starting")
+                _, error = client.expect("error")
+                if error["code"] != "asset_verification_failed" or client.process.wait(timeout=20) != 1:
+                    raise ValueError("Startup did not reject a model reparse point.")
+                if "reparse points" not in client.diagnostics():
+                    raise ValueError("The failure did not identify the model reparse point.")
+        finally:
+            junction.rmdir()
 
 
 def validate(archive: Path, arguments: tuple[str, ...] = (), dictionary_source: Path | None = None) -> dict:
@@ -296,12 +420,22 @@ def validate(archive: Path, arguments: tuple[str, ...] = (), dictionary_source: 
                 if error["code"] != "asset_verification_failed" or client.process.wait(timeout=20) != 1:
                     raise ValueError("Startup did not reject missing or corrupted model assets.")
         isolation = ({"app_local_dotnet": True, "python_artifacts_absent": True,
-                      "worker_network_endpoint_snapshots_clear": True, "clean_vm": False}
+                      "worker_network_endpoint_snapshots_clear": True, "worker_child_process_snapshots_clear": True,
+                      "clean_vm": False}
                      if dotnet else {"isolated_sys_path": True, "python_network_calls_blocked": True})
         if dictionary:
             results["invalid_dictionaries_rejected"] = _invalid_dictionaries(install, cwd, arguments)
             results["broken_response_pipe_exited"] = True
-            results["broken_response_pipe_exit_status"] = _broken_response_pipe(install, cwd, arguments)
+            manifest = json.loads((install / "runtime-manifest.json").read_text(encoding="utf-8"))
+            hardened = manifest.get("distribution_status") == "internal-technical-integration-candidate"
+            results["broken_response_pipe_exit_status"] = _broken_response_pipe(
+                install, cwd, arguments, hardened=hardened)
+            if hardened:
+                _worker_loss(install, cwd, arguments)
+                results["response_only_disconnect_and_unexpected_exit_recovery"] = True
+                results["invalid_manifests_rejected"] = _invalid_manifests(install, cwd, arguments)
+                _reparse_points(install, cwd, arguments)
+                results["root_and_nested_model_reparse_points_rejected"] = True
         return {
             **results, "missing_model_rejected": True, "corrupted_model_rejected": True,
             "read_only_install": True, "verified_distribution_files": file_count,

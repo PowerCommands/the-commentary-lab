@@ -7,8 +7,11 @@ See the LICENSE file for the full license text.
 Third-party components are subject to their own licenses and terms.
 See THIRD_PARTY_NOTICES.md.
 
-The local Windows x64 .NET evaluation distribution includes
+The internal Windows x64 .NET technical integration candidate includes
 uccharan, Copyright 2026 Abhinav Gautam and the uccharan contributors.
 See licenses/uccharan/NOTICE and DATA_LICENSES.md for the code and data attribution.
 It also includes Kokoro-82M by hexgrad and the ONNX Community export.
 See the two model cards and Kokoro voice notes in licenses/ for their credits.
+The Microsoft .NET runtime, ONNX Runtime, and System.Numerics.Tensors terms
+and third-party notices are in their package directories under licenses/.
+Microsoft Visual C++ terms are provided with the application-local runtime.
