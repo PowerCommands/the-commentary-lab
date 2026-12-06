@@ -39,8 +39,8 @@ def _validate_wav(wav: bytes) -> float:
         return duration
 
 
-def _exercise_worker(install: Path, cwd: Path) -> dict:
-    with RuntimeClient(install, cwd=cwd, isolated=True) as client:
+def _exercise_worker(install: Path, cwd: Path, arguments: tuple[str, ...]) -> dict:
+    with RuntimeClient(install, cwd=cwd, isolated=True, arguments=arguments) as client:
         client.expect("starting")
         _, ready = client.expect("ready")
         voices = client.send("voices")
@@ -108,7 +108,7 @@ def _exercise_worker(install: Path, cwd: Path) -> dict:
         }
 
 
-def validate(archive: Path) -> dict:
+def validate(archive: Path, arguments: tuple[str, ...] = ()) -> dict:
     """Run from outside the repository and prove that the install tree denies writes."""
     system = Path(os.environ["SystemRoot"]) / "System32"
     if any((system / name).is_file() for name in ("python.exe", "python3.exe", "py.exe")):
@@ -135,7 +135,7 @@ def validate(archive: Path) -> dict:
                 except PermissionError:
                     continue
                 raise ValueError("The install directory allowed writes during isolation validation.")
-            results = _exercise_worker(install, cwd)
+            results = _exercise_worker(install, cwd, arguments)
             assets = verify_assets(install, install / "file-sha256.txt")
             included = {path.relative_to(install) for path in install.rglob("*") if path.is_file()}
             if included != set(assets) | {Path("file-sha256.txt")}:
@@ -145,11 +145,14 @@ def validate(archive: Path) -> dict:
 
         broken_models = root / "Broken assets"
         (broken_models / "onnx").mkdir(parents=True)
+        packaged_model = install / "runtime-model.txt"
+        model_name = (packaged_model.read_text(encoding="ascii").strip()
+                      if packaged_model.is_file() else "model.onnx")
         for corruption in (False, True):
             if corruption:
-                (broken_models / "onnx/model.onnx").write_bytes(b"corrupted test graph")
+                (broken_models / "onnx" / model_name).write_bytes(b"corrupted test graph")
             with RuntimeClient(install, cwd=cwd, isolated=True,
-                               arguments=("--model-dir", str(broken_models))) as client:
+                               arguments=(*arguments, "--model-dir", str(broken_models))) as client:
                 client.expect("starting")
                 _, error = client.expect("error")
                 if error["code"] != "asset_verification_failed" or client.process.wait(timeout=20) != 1:
@@ -168,8 +171,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", type=Path, default=DEFAULT_OUTPUT.with_suffix(".zip"))
     parser.add_argument("--output", type=Path, default=Path("output/benchmarks/poc-03-isolation.json"))
+    parser.add_argument("--worker-arg", action="append", default=[],
+                        help="Forward one argument to the isolated worker.")
     args = parser.parse_args()
-    result = validate(args.archive)
+    result = validate(args.archive, tuple(args.worker_arg))
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     print(args.output)

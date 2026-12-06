@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Offline checks for long input, local voices, and WAV handling."""
 
+import io
 import tempfile
 import unittest
 import wave
@@ -16,6 +17,7 @@ from commentary_lab.kokoro import (
     KokoroError,
     list_voices,
     split_phonemes,
+    write_pcm_wav,
     write_wav,
 )
 
@@ -81,3 +83,14 @@ class KokoroTests(unittest.TestCase):
                 write_wav(path, failed_inference())
             self.assertEqual(path.read_bytes(), b"previous data")
             self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_pcm_scaling_does_not_change_input_and_clips_at_native_rails(self) -> None:
+        source = np.array([-.5, -2, 0, 2, .5], dtype=np.float32)[::-1]
+        original = source.copy()
+        with io.BytesIO() as data:
+            self.assertEqual(write_pcm_wav(data, iter((source,))), source.size / 24_000)
+            data.seek(0)
+            with wave.open(data, "rb") as wav:
+                pcm = np.frombuffer(wav.readframes(source.size), dtype="<i2")
+        self.assertEqual(pcm.tolist(), [16384, 32767, 0, -32768, -16384])
+        np.testing.assert_array_equal(source, original)

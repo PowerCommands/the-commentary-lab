@@ -4,6 +4,8 @@ This directory holds local copies of model weights and voice assets. **Its conte
 
 POC 01 uses the Kokoro-82M v1.0 ONNX export and English voice packs in `models/kokoro-v1.0/`. Follow the [setup instructions](../README.md#getting-started) to download and verify them. Use `py -3.10 scripts/download_kokoro.py --verify-only` to recheck the files offline.
 
+Add `--variants` to download or verify the seven experimental POC 04 exports from the same revision. The reference model and English assets have their own checksum list. [Experimental model notices](../THIRD_PARTY_NOTICES.md#poc-04-experimental-model-exports).
+
 ## Rules
 
 - Download models explicitly, by following documented instructions or running a script. Nothing in the project downloads models automatically.

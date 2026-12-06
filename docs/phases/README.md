@@ -27,3 +27,4 @@ Keep verified results, assumptions, and future plans clearly apart. Never includ
 | POC 01 – Local Speech Synthesis with Kokoro-82M | [POC-001-local-speech-synthesis-with-kokoro-82m.md](POC-001-local-speech-synthesis-with-kokoro-82m.md) |
 | POC 02 – Voice Expression and Emotional Variation | [POC-002-voice-expression-and-emotional-variation.md](POC-002-voice-expression-and-emotional-variation.md) |
 | POC 03 – Standalone Runtime and Distribution | [POC-003-standalone-runtime-and-distribution.md](POC-003-standalone-runtime-and-distribution.md) |
+| POC 04 – Model Optimization and Runtime Performance | [POC-004-model-optimization-and-runtime-performance.md](POC-004-model-optimization-and-runtime-performance.md) |

@@ -2,7 +2,7 @@
 
 A proof-of-concept project that tests how speech synthesis and AI can be combined to create a commentator, presenter, narrator, or similar spoken persona.
 
-> **Status: POC 02 – Voice Expression and Emotional Variation.** The local CPU listening package compares seven delivery profiles across four Kokoro voices. See the [phase report](docs/phases/POC-002-voice-expression-and-emotional-variation.md) for the controls, measurements, and listening procedure.
+> **Status: POC 04 – Model Optimization and Runtime Performance.** The Windows x64 worker supports selectable CPU scheduling and checksum-pinned experimental model builds. [Phase report](docs/phases/POC-004-model-optimization-and-runtime-performance.md).
 
 ## Objectives
 
@@ -45,6 +45,7 @@ The full development guidelines are in [AGENTS.md](AGENTS.md).
 | Local speech synthesis with Kokoro-82M and ONNX Runtime | Implemented (POC 01) |
 | Voice quality and speech characteristics evaluation | POC 02 generated matched takes and recorded human voice observations. |
 | Runtime integration and distribution | POC 03 provides a local Windows x64 prototype and a C# integration example. |
+| Model optimization and runtime performance | POC 04 compares model precision, CPU scheduling, runtime footprint, and host coexistence. |
 | Language models, dynamic text, commentary orchestration | Future research |
 
 ## Architecture vision
@@ -195,6 +196,31 @@ Invoke-Item output/audio/poc-03/index.html
 ```
 
 Generate and verify the POC 02 listening package first to supply the comparison reference. See the [phase report](docs/phases/POC-003-standalone-runtime-and-distribution.md) for validation scope and the [third-party notices](THIRD_PARTY_NOTICES.md#poc-03-local-distribution) for redistribution questions still open before public release.
+
+## POC 04 runtime optimization
+
+Use the [POC 03 build inputs](#poc-03-standalone-worker) and the existing CPU environment. The first command is an explicit download of the seven experimental graphs. The subsequent commands are local.
+
+```powershell
+.\.venv\Scripts\python.exe scripts/download_kokoro.py --variants
+.\.venv\Scripts\python.exe scripts/download_kokoro.py --variants --verify-only
+$bundle = 'output/distribution/commentary-lab-win-x64-poc04'
+.\.venv\Scripts\python.exe -m scripts.build_runtime build --trim-tests --output $bundle
+.\.venv\Scripts\python.exe -m scripts.build_runtime verify --output $bundle
+.\.venv\Scripts\python.exe -m scripts.benchmark_optimization models --bundle $bundle --launches 2 --repeats 3
+.\.venv\Scripts\python.exe -m scripts.benchmark_optimization cpu --bundle $bundle --launches 2 --repeats 4
+.\.venv\Scripts\python.exe -m scripts.benchmark_optimization host --bundle $bundle --launches 3 --repeats 1 --warmups 0 --host-seconds 15 --cpu reference --cpu one --cpu two --cpu four --cpu eight-spin
+.\.venv\Scripts\python.exe -m scripts.runtime_stability --bundle $bundle --output output/benchmarks/poc-04/stability.json --worker-arg=--cpu-profile --worker-arg=balanced
+.\.venv\Scripts\python.exe -m scripts.optimization_review samples --bundle $bundle
+.\.venv\Scripts\python.exe -m scripts.optimization_review verify
+Invoke-Item output/audio/poc-04/index.html
+```
+
+The archive uses the pinned FP32 reference by default. To assemble a separate local candidate archive, pass its pinned filename to `--model` and choose a fresh `--output` location. Retain the FP32 archive for fallback. The optional `--trim-tests` switch omits selected upstream test suites from the runtime package. Build outputs, audio, and raw measurements stay under the ignored `output/` tree.
+
+Launch a Q8/FP16 experimental archive with `--graph disabled --no-spin`. That export failed during startup with full graph optimization. The listening generator uses the tested flags for Q8/FP16.
+
+The private worker accepts `--cpu-profile low-impact`, `--cpu-profile balanced`, or `--cpu-profile performance` at process launch. Each profile is independent of the delivery profile in a synthesis request. See the [launch settings](docs/architecture/runtime-protocol.md#cpu-and-model-selection), [measurements](docs/benchmarks/2026-12-06-kokoro-runtime-optimization.md), and [redistribution obligations](THIRD_PARTY_NOTICES.md#poc-04-experimental-model-exports).
 
 ## Contributing
 

@@ -16,7 +16,9 @@ from threading import Event, Thread
 import numpy as np
 
 from commentary_lab.runtime import SynthesisRequest
-from commentary_lab.worker import MAX_LINE, QUEUE_CAPACITY, Worker, verify_assets
+from commentary_lab.worker import (
+    CPU_PROFILES, MAX_LINE, QUEUE_CAPACITY, Worker, verified_voices, verify_assets,
+)
 
 
 class _Input:
@@ -181,6 +183,36 @@ class ValidationTests(unittest.TestCase):
                 verify_assets(root, manifest)
             asset.write_bytes(data)
             self.assertEqual(verify_assets(root, manifest), [Path("model.onnx")])
+
+    def test_selected_model_and_voices_must_be_verified(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            manifest = root / "hashes.txt"
+            files = ("onnx/model_q4.onnx", "tokenizer.json", "voices/bm_george.bin")
+            for name in (*files, "onnx/model.onnx", "voices/af_heart.bin"):
+                asset = root / name
+                asset.parent.mkdir(parents=True, exist_ok=True)
+                asset.write_bytes(name.encode("ascii"))
+            manifest.write_text("".join(
+                f"{hashlib.sha256(name.encode('ascii')).hexdigest()}  {name}\n" for name in files
+            ), encoding="ascii")
+            self.assertEqual(verified_voices(root, manifest, "model_q4.onnx"), ["bm_george"])
+            with self.assertRaisesRegex(ValueError, "selected model"):
+                verified_voices(root, manifest, "model.onnx")
+
+    def test_cpu_profiles_map_to_session_options(self) -> None:
+        from onnxruntime import ExecutionMode, GraphOptimizationLevel
+
+        for name, threads, spinning in (("low-impact", 1, "0"), ("balanced", 2, "0"),
+                                        ("performance", 4, "0")):
+            with self.subTest(profile=name):
+                options = CPU_PROFILES[name].session_options()
+                self.assertEqual(options.intra_op_num_threads, threads)
+                self.assertEqual(options.execution_mode, ExecutionMode.ORT_SEQUENTIAL)
+                self.assertEqual(options.graph_optimization_level,
+                                 GraphOptimizationLevel.ORT_ENABLE_ALL)
+                self.assertEqual(options.get_session_config_entry("session.intra_op.allow_spinning"),
+                                 spinning)
 
 
 if __name__ == "__main__":

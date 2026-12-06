@@ -7,7 +7,7 @@ import json
 import os
 import subprocess
 from pathlib import Path
-from queue import Queue
+from queue import Empty, Queue
 from tempfile import TemporaryFile
 from threading import Thread
 from time import perf_counter
@@ -70,7 +70,7 @@ class RuntimeClient:
 
     def __init__(
         self, bundle: Path, *, cwd: Path | None = None, isolated: bool = False,
-        arguments: tuple[str, ...] = (),
+        arguments: tuple[str, ...] = (), response_timeout: float = 120,
     ) -> None:
         root = bundle.resolve()
         command = [str(root / "python/python.exe"), "-B"]
@@ -95,6 +95,7 @@ class RuntimeClient:
             self.errors.close()
             raise
         self.messages: Queue = Queue()
+        self.response_timeout = response_timeout
         self.reader = Thread(target=self._read, name="runtime-responses", daemon=True)
         self.reader.start()
         self.index = 0
@@ -137,7 +138,12 @@ class RuntimeClient:
 
     def receive(self) -> tuple[float, dict]:
         """Return receipt time and the next decoded message."""
-        received, line = self.messages.get(timeout=120)
+        try:
+            received, line = self.messages.get(timeout=self.response_timeout)
+        except Empty as error:
+            raise TimeoutError(
+                f"No worker response within {self.response_timeout:g} seconds."
+            ) from error
         if not line:
             self.process.wait(timeout=5)
             raise ValueError(f"Worker exited with status {self.process.returncode}.\n"

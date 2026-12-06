@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- POC 04 – CPU execution profiles, explicit experimental ONNX model selection, optional package test-suite trimming, host coexistence and sustained-run measurements, and identified and blind listening comparisons.
+
 - POC 03 – Windows x64 standalone worker and ZIP build, asynchronous JSON Lines integration, a C# example, performance measurements, and a matched listening comparison.
 - POC 02 – Configurable delivery and segmented pacing, an offline listening review with four voices across seven profiles, matched diagnostics, and CPU performance measurements.
 - POC 01 – Local English Kokoro-82M WAV synthesis, voice and speed controls, verification of model downloads, listening-sample generation, and performance benchmarks.
@@ -22,6 +24,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - Phase report: `docs/phases/POC-000-project-initialization.md`.
 
 ### Changed
+
+- PCM conversion reuses its temporary float buffer. The worker releases completed response buffers when publication ends.
 
 - Recorded qualitative POC 02 listening observations for the four evaluated voices.
 - License changed from the GNU General Public License v3.0 to the Apache License, Version 2.0. `LICENSE` now contains the unmodified Apache-2.0 text.

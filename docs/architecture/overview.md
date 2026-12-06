@@ -1,12 +1,14 @@
 # Architecture Overview
 
-**Status:** POC 03 packages the local English synthesis path as a persistent Windows x64 worker. The broader architecture below guides future phases.
+**Status:** The persistent Windows x64 worker packages the local English synthesis path. POC 04 adds process-level CPU scheduling controls and evaluates alternative Kokoro exports. The broader architecture below guides future phases.
 
 The CLI calls one Kokoro-specific implementation. Misaki converts text to phonemes, ONNX Runtime synthesizes a waveform per chunk, and the WAV writer exports the samples at 24 kHz. The evaluation script reuses the inference session to measure repeated synthesis. [POC 01 report](../phases/POC-001-local-speech-synthesis-with-kokoro-82m.md).
 
 The [expression module](../../src/commentary_lab/expression.py) accepts text or explicit segments, a caller-selected voice, and a named or custom rate and fade configuration. Each segment uses the same Kokoro synthesis entry point and can override the rate. The module joins speech with exact sample-count silence and short edge fades where configured. It preserves 24 kHz mono. The [POC 02 corpus](../../scripts/expression_cases.py) supplies its own wording, pronunciation annotations, and segment boundaries. The profile names describe intended delivery. Kokoro receives text, voice, and speed. [POC 02 report](../phases/POC-002-voice-expression-and-emotional-variation.md).
 
 The [standalone worker](../../src/commentary_lab/worker.py) is a transport adapter. It verifies the local assets and holds one CPU session across requests. Its reader handles structured commands and a bounded FIFO feeds one synthesis thread. [Runtime request handling](../../src/commentary_lab/runtime.py) validates delivery settings and calls the same expression renderer and WAV encoder as the library and CLI. Hosts receive complete WAV bytes over private process pipes and can use the provider timings to distinguish first waveform from playable audio. See the [protocol](runtime-protocol.md) and [POC 03 report](../phases/POC-003-standalone-runtime-and-distribution.md).
+
+Session configuration belongs to the Kokoro provider. The worker applies its CPU preset and explicit overrides when it creates the session. A local manifest must cover the selected graph, tokenizer, and served voices. Each experimental archive contains one graph and the shared English resources. The developer can keep a separate FP32 archive available to switch back. [Launch configuration](runtime-protocol.md#cpu-and-model-selection) and [POC 04 report](../phases/POC-004-model-optimization-and-runtime-performance.md).
 
 ## Goals
 

@@ -21,7 +21,7 @@ from tempfile import TemporaryDirectory
 from commentary_lab.kokoro import DEFAULT_MODEL_DIR
 from commentary_lab.worker import verify_assets
 
-from .download_kokoro import MANIFEST, download, sha256_file
+from .download_kokoro import MANIFEST, download, model_manifest, sha256_file
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD_MANIFEST = Path(__file__).with_name("runtime-inputs.txt")
@@ -37,7 +37,14 @@ def _copy(source: Path, target: Path) -> None:
     copyfile(source, target)
 
 
-def _vendor_packages(target: Path) -> dict[str, str]:
+def _test_file(item: Path) -> bool:
+    if item.parts[0] not in {"numpy", "spacy", "sympy", "thinc"}:
+        return False
+    legal = ("LICENSE", "LICENCE", "COPYING", "COPYRIGHT", "NOTICE", "AUTHORS")
+    return "tests" in item.parts[:-1] and not item.name.upper().startswith(legal)
+
+
+def _vendor_packages(target: Path, trim_tests: bool) -> dict[str, str]:
     # Import the build environment's pinned packaging helper, not a second resolver.
     from packaging.requirements import Requirement
     from packaging.utils import canonicalize_name
@@ -73,6 +80,8 @@ def _vendor_packages(target: Path) -> dict[str, str]:
             if ".." in item.parts or "__pycache__" in item.parts or item.suffix == ".pyc":
                 continue
             if item.parent.name.endswith(".dist-info") and item.name in SKIP_METADATA:
+                continue
+            if trim_tests and _test_file(item):
                 continue
             origin = package.locate_file(item)
             if item.hash is not None:
@@ -132,7 +141,10 @@ def _write_archive(bundle: Path, archive: Path) -> None:
                         member.write(block)
 
 
-def build(inputs: Path, model_dir: Path, output: Path) -> None:
+def build(
+    inputs: Path, model_dir: Path, output: Path, *, model: str = "model.onnx",
+    trim_tests: bool = False,
+) -> None:
     """Assemble verified local inputs into an extracted directory and sibling ZIP."""
     if sysconfig.get_platform() != "win-amd64" or sys.version_info[:2] != (3, 10):
         raise ValueError("Build with the pinned Windows x64 Python 3.10 environment.")
@@ -144,7 +156,7 @@ def build(inputs: Path, model_dir: Path, output: Path) -> None:
     for expected, name, _ in downloads:
         if not (inputs / name).is_file() or sha256_file(inputs / name) != expected:
             raise ValueError(f"Missing or invalid build input {name}. Run fetch.")
-    assets = verify_assets(model_dir, MANIFEST)
+    checksums = model_manifest(model)
 
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix="runtime-build-", dir=output.parent) as temp:
@@ -152,13 +164,19 @@ def build(inputs: Path, model_dir: Path, output: Path) -> None:
         bundle = work / "bundle"
         python = bundle / "python"
         notices = bundle / "licenses"
+        bundle.mkdir()
+        manifest = bundle / MANIFEST.name
+        manifest.write_bytes(checksums.encode("ascii"))
+        assets = verify_assets(model_dir, manifest)
+        if model != "model.onnx":
+            (bundle / "runtime-model.txt").write_bytes(f"{model}\n".encode("ascii"))
         with zipfile.ZipFile(inputs / PYTHON_ZIP) as embedded:
             embedded.extractall(python)
         (python / "python310._pth").write_bytes(
             b"python310.zip\n.\n../app\n../packages\n"
         )
         _copy_crt(inputs / "vc_redist.x64.exe", work, python, notices)
-        packages = _vendor_packages(bundle / "packages")
+        packages = _vendor_packages(bundle / "packages", trim_tests)
         with tarfile.open(inputs / "docopt-0.6.2.tar.gz", mode="r:gz") as source:
             for name, target in (
                 ("docopt.py", bundle / "packages/docopt.py"),
@@ -174,7 +192,6 @@ def build(inputs: Path, model_dir: Path, output: Path) -> None:
         _copy(ROOT / "scripts/runtime_entry.py", bundle / "worker.py")
         for asset in assets:
             _copy(model_dir / asset, bundle / "models" / asset)
-        _copy(MANIFEST, bundle / MANIFEST.name)
         for name in ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"):
             _copy(ROOT / name, bundle / name)
         _copy(ROOT / "docs/architecture/runtime-protocol.md", bundle / "PROTOCOL.md")
@@ -206,6 +223,9 @@ def main() -> int:
     parser.add_argument("mode", choices=("fetch", "build", "verify"))
     parser.add_argument("--inputs", type=Path, default=Path("output/poc-03-inputs"))
     parser.add_argument("--model-dir", type=Path, default=DEFAULT_MODEL_DIR)
+    parser.add_argument("--model", default="model.onnx", help="Build with this pinned ONNX export.")
+    parser.add_argument("--trim-tests", action="store_true",
+                        help="Omit upstream test suites from selected scientific packages.")
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     args = parser.parse_args()
     try:
@@ -218,7 +238,8 @@ def main() -> int:
                         download(path, url, expected)
                     print(f"Verified {name}")
         elif args.mode == "build":
-            build(args.inputs.resolve(), args.model_dir.resolve(), args.output.resolve())
+            build(args.inputs.resolve(), args.model_dir.resolve(), args.output.resolve(),
+                  model=args.model, trim_tests=args.trim_tests)
         else:
             assets = verify_assets(args.output, args.output / "file-sha256.txt")
             files = {path.relative_to(args.output) for path in args.output.rglob("*")

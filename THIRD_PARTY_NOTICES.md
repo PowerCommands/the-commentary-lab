@@ -72,6 +72,12 @@ The package builder uses Python's standard-library ZIP tools and Windows' `expan
 
 Public redistribution remains open pending dictionary provenance, the distributor's Microsoft rights, and a final binary-by-binary review of bundled native notices and any corresponding-source obligations, including the NumPy wheel's native libraries. The current ZIP is a local validation artifact.
 
+## POC 04 experimental model exports
+
+The seven experimental ONNX exports come from ONNX Community's Kokoro-82M v1.0 conversion of hexgrad/Kokoro-82M at revision `1939ad2a8e416c0acfeecc08a694d14ef25f2231`. The conversion's model card declares Apache-2.0. The optional downloader checks the publisher's SHA-256 for each file before installation. The existing tokenizer and English voice packs come from the same revision and keep their original notices. [Publisher and license](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/blob/1939ad2a8e416c0acfeecc08a694d14ef25f2231/README.md), [pinned asset files](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/tree/1939ad2a8e416c0acfeecc08a694d14ef25f2231/onnx), [reference checksums](scripts/kokoro-sha256.txt), [experimental checksums](scripts/kokoro-variants-sha256.txt).
+
+The variants are used in local development and can be included one at a time in a reproducible local evaluation archive. Preserve the upstream terms, attribution, and Apache-2.0 notices on redistribution. The Microsoft runtime, dictionary provenance, and component-specific native and corresponding-source questions described above apply to each archive. The optional trim preserves package metadata and distribution notice and source files.
+
 ## When to add an entry
 
 Add an entry before any of the following is merged:

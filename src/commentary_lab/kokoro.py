@@ -9,12 +9,14 @@ import logging
 import re
 import wave
 from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING, BinaryIO
 
 if TYPE_CHECKING:
     import numpy as np
+    import onnxruntime as ort
     from numpy.typing import NDArray
 
 DEFAULT_MODEL_DIR = Path("models/kokoro-v1.0")
@@ -31,6 +33,46 @@ _ENGLISH_VOICE = re.compile(r"[ab][fm]_[a-z]+")
 _SENTENCE_END = re.compile(r"[.!?…][\"”)]*(?=\s)")
 _UNKNOWN = "❓"
 logger = logging.getLogger(__name__)
+
+GRAPH_LEVELS = ("disabled", "basic", "extended", "all")
+MODEL_NAME = re.compile(r"model(?:_[a-z0-9]+)?\.onnx")
+
+
+@dataclass(frozen=True)
+class CpuExecution:
+    """Configure ONNX Runtime's per-session CPU scheduling and graph passes."""
+
+    intra_threads: int = THREADS
+    inter_threads: int = 0
+    parallel: bool = False
+    graph: str = "all"
+    spin: bool = True
+
+    def __post_init__(self) -> None:
+        if self.intra_threads < 1 or self.inter_threads < 0:
+            raise ValueError("Intra-operation threads must be positive and inter-operation threads nonnegative.")
+        if self.graph not in GRAPH_LEVELS:
+            raise ValueError(f"Unknown graph optimization level {self.graph!r}.")
+
+    def session_options(self) -> ort.SessionOptions:
+        """Create native options when the provider is instantiated."""
+        import onnxruntime as ort
+
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = self.intra_threads
+        options.inter_op_num_threads = self.inter_threads
+        options.execution_mode = (
+            ort.ExecutionMode.ORT_PARALLEL if self.parallel else ort.ExecutionMode.ORT_SEQUENTIAL
+        )
+        options.graph_optimization_level = {
+            "disabled": ort.GraphOptimizationLevel.ORT_DISABLE_ALL,
+            "basic": ort.GraphOptimizationLevel.ORT_ENABLE_BASIC,
+            "extended": ort.GraphOptimizationLevel.ORT_ENABLE_EXTENDED,
+            "all": ort.GraphOptimizationLevel.ORT_ENABLE_ALL,
+        }[self.graph]
+        for pool in ("intra", "inter"):
+            options.add_session_config_entry(f"session.{pool}_op.allow_spinning", str(int(self.spin)))
+        return options
 
 
 class KokoroError(Exception):
@@ -68,8 +110,13 @@ def split_phonemes(phonemes: str) -> Iterator[str]:
 class Kokoro:
     """Load a local Kokoro ONNX session and reuse it across synthesis calls."""
 
-    def __init__(self, model_dir: Path, device: str) -> None:
+    def __init__(
+        self, model_dir: Path, device: str, *, model_name: str = "model.onnx",
+        cpu: CpuExecution | None = None,
+    ) -> None:
         """Open the model with the selected execution provider."""
+        if not MODEL_NAME.fullmatch(model_name):
+            raise ValueError(f"Invalid Kokoro ONNX filename {model_name!r}.")
         import numpy as np
         import onnxruntime as ort
 
@@ -78,7 +125,7 @@ class Kokoro:
         self._phonemizers = {}
         self._voices = {}
         self._voices_available = list_voices(model_dir)
-        model = model_dir / "onnx" / "model.onnx"
+        model = model_dir / "onnx" / model_name
         tokenizer = model_dir / "tokenizer.json"
         for path in (model, tokenizer):
             if not path.is_file():
@@ -88,13 +135,15 @@ class Kokoro:
         provider = PROVIDERS[device]
         if provider not in ort.get_available_providers():
             raise KokoroError(f"{provider} unavailable. For GPU, install the CUDA extra.")
-        options = ort.SessionOptions()
-        options.intra_op_num_threads = THREADS
         provider_options = {}
         if device == "gpu":
+            options = ort.SessionOptions()
+            options.intra_op_num_threads = THREADS
             ort.preload_dlls()
             # Avoid exhaustive cuDNN searches when input lengths change.
             provider_options["cudnn_conv_algo_search"] = "HEURISTIC"
+        else:
+            options = (cpu or CpuExecution()).session_options()
         try:
             self.session = ort.InferenceSession(
                 str(model), options, providers=[(provider, provider_options)]
@@ -170,8 +219,11 @@ def write_pcm_wav(target: BinaryIO, chunks: Iterator[NDArray[np.float32]]) -> fl
         for samples in chunks:
             if samples.size == 0 or not np.isfinite(samples).all():
                 raise KokoroError("Kokoro returned empty or non-finite audio.")
-            pcm = np.rint(samples * 32768).clip(-32768, 32767).astype("<i2")
-            wav.writeframesraw(pcm.tobytes())
+            scaled = np.multiply(samples, 32768)
+            np.rint(scaled, out=scaled)
+            np.clip(scaled, -32768, 32767, out=scaled)
+            pcm = scaled.astype("<i2", order="C")
+            wav.writeframesraw(memoryview(pcm).cast("B"))
             frames += samples.size
         if frames == 0:
             raise KokoroError("Kokoro returned no audio frames.")

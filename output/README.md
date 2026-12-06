@@ -20,3 +20,5 @@ output/
 For POC 02, open `audio/poc-02/index.html` in a browser after generating the [listening package](../README.md#poc-02-listening-review). The folder also contains the listening guide and the WAV files referenced by the page.
 
 For POC 03, open `audio/poc-03/index.html` to compare each reference take with the corresponding standalone take. The [build procedure](../README.md#poc-03-standalone-worker) creates the ZIP and extracts its contents under `distribution/`. Keep its build inputs, archives, audio, and raw measurements local.
+
+For POC 04, open `audio/poc-04/index.html` or `audio/poc-04/blind.html` after generating the matched audio. The guide records checks, levels, duration differences, and excluded exports. Benchmark and stability JSON goes in `benchmarks/poc-04/`. [Reproduction commands](../README.md#poc-04-runtime-optimization).

@@ -6,6 +6,20 @@ Launch one child using absolute paths and an argument vector. The Windows ZIP in
 & "$runtime/python/python.exe" -B "$runtime/worker.py"
 ```
 
+## CPU and model selection
+
+Choose the CPU execution profile when the process starts. The default launch uses the original four intra-operation threads, sequential execution, full graph optimization, and thread spinning. Individual flags override the selected preset.
+
+```powershell
+& "$runtime/python/python.exe" -B "$runtime/worker.py" --cpu-profile balanced
+```
+
+Use `--intra-threads` for the intra-operation thread count, `--inter-threads` to configure the parallel graph scheduler, and `--execution sequential|parallel` to select the scheduler. Use `--graph disabled|basic|extended|all` for graph optimizations, and `--spin` or `--no-spin` for thread spinning. A zero inter-operation count lets ONNX Runtime choose the pool size when parallel execution uses it. [CPU measurements](../benchmarks/2026-12-06-kokoro-runtime-optimization.md).
+
+The archive selects its packaged graph at startup. For an external asset directory, `--model` selects the ONNX filename under its `onnx/` directory, and `--manifest` supplies the checksum manifest covering that graph, tokenizer, and voice packs. Start a fresh worker to change CPU or model settings. CPU profiles are startup arguments. Synthesis request profiles continue to express delivery settings in protocol v1.
+
+## Requests and responses
+
 Pipe stdin and stdout. Drain stderr separately for diagnostics. Send one UTF-8 JSON object per line, terminated by LF or CRLF. Responses are UTF-8 JSON objects, with LF delimiters and escaped non-ASCII characters. The worker sends `starting` immediately, then `ready` after verification, CPU model load, and English frontend preparation. An integrity or initialization error has a null ID and is followed by exit status 1. Wait for readiness before issuing commands. Protocol and runtime versions are separate fields.
 
 ```json

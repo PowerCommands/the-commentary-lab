@@ -13,20 +13,27 @@ import os
 import re
 import sys
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from threading import Condition, Event, Thread
 from time import perf_counter
 from typing import BinaryIO
 
 from .expression import PROFILES
-from .kokoro import DEFAULT_MODEL_DIR, SAMPLE_RATE, Kokoro, list_voices
+from .kokoro import (
+    CpuExecution, DEFAULT_MODEL_DIR, GRAPH_LEVELS, MODEL_NAME, SAMPLE_RATE, Kokoro, list_voices,
+)
 from .runtime import Cancelled, SynthesisRequest, synthesize
 
 PROTOCOL_VERSION = 1
 RUNTIME_VERSION = "0.1.0.dev0"
 MAX_LINE = 64 * 1024
 QUEUE_CAPACITY = 4
+CPU_PROFILES = {
+    "low-impact": CpuExecution(intra_threads=1, spin=False),
+    "balanced": CpuExecution(intra_threads=2, spin=False),
+    "performance": CpuExecution(spin=False),
+}
 REQUEST_ID = re.compile(r"[A-Za-z0-9._-]{1,64}")
 log = logging.getLogger(__name__)
 
@@ -52,6 +59,17 @@ def verify_assets(root: Path, manifest: Path) -> list[Path]:
     if not assets:
         raise ValueError("The SHA-256 manifest has no assets.")
     return assets
+
+
+def verified_voices(root: Path, manifest: Path, model: str) -> list[str]:
+    """Require the selected graph, the tokenizer and at least one verified voice."""
+    assets = set(verify_assets(root, manifest))
+    if not {Path("onnx") / model, Path("tokenizer.json")} <= assets:
+        raise ValueError("The manifest must cover the selected model and tokenizer.")
+    voices = [voice for voice in list_voices(root) if Path(f"voices/{voice}.bin") in assets]
+    if not voices:
+        raise ValueError("The manifest must cover at least one installed English voice.")
+    return voices
 
 
 def _send(output: BinaryIO, event: str, request_id: str | None, **fields: object) -> None:
@@ -122,6 +140,8 @@ class Worker:
                     return
                 finally:
                     self.active = None
+                    # The next queue wait may be long. Release the previous response buffers.
+                    del result, audio
 
     def _cancel(self, request_id: str, target: object) -> None:
         for job in self.pending:
@@ -213,9 +233,34 @@ def main(distribution: Path | None = None) -> int:
     default_model = distribution / "models" if distribution else DEFAULT_MODEL_DIR
     default_manifest = (distribution / "kokoro-sha256.txt" if distribution else
                         Path("scripts/kokoro-sha256.txt"))
+    default_model_file = distribution / "runtime-model.txt" if distribution else None
+    model_name = (default_model_file.read_text(encoding="ascii").strip()
+                  if default_model_file and default_model_file.is_file() else "model.onnx")
     parser.add_argument("--model-dir", type=Path, default=default_model)
     parser.add_argument("--manifest", type=Path, default=default_manifest)
+    parser.add_argument("--model", default=model_name, help="ONNX filename in the verified model directory.")
+    parser.add_argument("--cpu-profile", choices=CPU_PROFILES,
+                        help="Set a CPU scheduling preset. Individual options override it.")
+    parser.add_argument("--intra-threads", type=int)
+    parser.add_argument("--inter-threads", type=int)
+    parser.add_argument("--execution", choices=("sequential", "parallel"))
+    parser.add_argument("--graph", choices=GRAPH_LEVELS)
+    parser.add_argument("--spin", action=argparse.BooleanOptionalAction)
     args = parser.parse_args()
+    if not MODEL_NAME.fullmatch(args.model):
+        parser.error("--model must be model.onnx or a Kokoro model-prefixed ONNX filename.")
+    cpu = CPU_PROFILES[args.cpu_profile] if args.cpu_profile else CpuExecution()
+    overrides = {
+        "intra_threads": args.intra_threads,
+        "inter_threads": args.inter_threads,
+        "parallel": args.execution == "parallel" if args.execution else None,
+        "graph": args.graph,
+        "spin": args.spin,
+    }
+    try:
+        cpu = replace(cpu, **{key: value for key, value in overrides.items() if value is not None})
+    except ValueError as error:
+        parser.error(str(error))
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s: %(message)s")
 
     # Keep provider output away from the protocol even if a library prints to stdout.
@@ -227,13 +272,7 @@ def main(distribution: Path | None = None) -> int:
         try:
             _send(output, "starting", None, version=RUNTIME_VERSION, protocol=PROTOCOL_VERSION)
             try:
-                assets = set(verify_assets(args.model_dir, args.manifest))
-                if not {Path("onnx/model.onnx"), Path("tokenizer.json")} <= assets:
-                    raise ValueError("The manifest must cover the model and tokenizer.")
-                voices = [name for name in list_voices(args.model_dir)
-                          if Path(f"voices/{name}.bin") in assets]
-                if not voices:
-                    raise ValueError("The manifest must cover at least one installed English voice.")
+                voices = verified_voices(args.model_dir, args.manifest, args.model)
             except (OSError, ValueError) as error:
                 log.error("Asset verification failed: %s", error)
                 _send(output, "error", None, code="asset_verification_failed",
@@ -241,7 +280,7 @@ def main(distribution: Path | None = None) -> int:
                 return 1
             verified = perf_counter()
             try:
-                engine = Kokoro(args.model_dir, "cpu")
+                engine = Kokoro(args.model_dir, "cpu", model_name=args.model, cpu=cpu)
                 loaded = perf_counter()
                 for accent in ("a", "b"):
                     voice = next((name for name in voices if name.startswith(accent)), None)

@@ -24,6 +24,7 @@ class _MemoryCounters(ctypes.Structure):
         (name, ctypes.c_size_t) for name in (
             "peak_working_set", "working_set", "peak_paged_pool", "paged_pool",
             "peak_nonpaged_pool", "nonpaged_pool", "pagefile", "peak_pagefile",
+            "private_usage",
         )
     ]
 
@@ -35,6 +36,7 @@ def process_counters(pid: int) -> dict:
     kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     kernel.OpenProcess.restype = wintypes.HANDLE
     kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.GetProcessHandleCount.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
     created, exited, kernel_time, user_time = (wintypes.FILETIME() for _ in range(4))
     kernel.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
     psapi.GetProcessMemoryInfo.argtypes = [
@@ -50,11 +52,16 @@ def process_counters(pid: int) -> dict:
         if not kernel.GetProcessTimes(handle, ctypes.byref(created), ctypes.byref(exited),
                                       ctypes.byref(kernel_time), ctypes.byref(user_time)):
             raise ctypes.WinError(ctypes.get_last_error())
+        handles = wintypes.DWORD()
+        if not kernel.GetProcessHandleCount(handle, ctypes.byref(handles)):
+            raise ctypes.WinError(ctypes.get_last_error())
     finally:
         kernel.CloseHandle(handle)
     return {
         "working_set_bytes": memory.working_set,
         "peak_working_set_bytes": memory.peak_working_set,
+        "private_bytes": memory.private_usage,
+        "open_handles": handles.value,
         "cpu_seconds": sum((t.dwHighDateTime << 32) + t.dwLowDateTime
                            for t in (kernel_time, user_time)) / 1e7,
     }

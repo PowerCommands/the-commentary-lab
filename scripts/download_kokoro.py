@@ -11,7 +11,23 @@ from urllib.request import urlopen
 REVISION = "1939ad2a8e416c0acfeecc08a694d14ef25f2231"
 SOURCE = f"https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/{REVISION}"
 MANIFEST = Path(__file__).with_name("kokoro-sha256.txt")
+VARIANT_MANIFEST = Path(__file__).with_name("kokoro-variants-sha256.txt")
 BLOCK_SIZE = 1024 * 1024
+
+
+def model_manifest(model: str) -> str:
+    """Return a verification manifest covering one model and the shared English assets."""
+    reference = MANIFEST.read_text(encoding="ascii").splitlines()
+    if model == "model.onnx":
+        return "\n".join(reference) + "\n"
+    selected = next((
+        row for row in VARIANT_MANIFEST.read_text(encoding="ascii").splitlines()
+        if row.split()[1] == f"onnx/{model}"
+    ), None)
+    if selected is None:
+        raise ValueError(f"No pinned checksum for model {model!r}.")
+    return "\n".join([selected, *(row for row in reference
+                                  if row.split()[1] != "onnx/model.onnx")]) + "\n"
 
 
 def sha256_file(path: Path) -> str:
@@ -45,8 +61,13 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-dir", type=Path, default=Path("models/kokoro-v1.0"))
     parser.add_argument("--verify-only", action="store_true", help="Check without networking.")
+    parser.add_argument("--variants", action="store_true",
+                        help="Also obtain all seven pinned experimental ONNX exports.")
     args = parser.parse_args()
-    for row in MANIFEST.read_text(encoding="ascii").splitlines():
+    rows = MANIFEST.read_text(encoding="ascii").splitlines()
+    if args.variants:
+        rows.extend(VARIANT_MANIFEST.read_text(encoding="ascii").splitlines())
+    for row in rows:
         expected, asset = row.split()
         path = args.model_dir / asset
         try:
