@@ -6,6 +6,8 @@ The project itself is licensed under the [Apache License, Version 2.0](LICENSE) 
 
 ## Current components
 
+POC 02 reuses the POC 01 Kokoro, voice, and Misaki assets below. The offline review page uses browser-native audio controls. Its synthesized WAVs stay in the local, ignored output directory.
+
 ### Distributed in this repository
 
 | Component | Version | Source | License | Copyright | Redistribution requirements | Restrictions |

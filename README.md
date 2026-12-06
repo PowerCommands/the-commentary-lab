@@ -2,7 +2,7 @@
 
 A proof-of-concept project that tests how speech synthesis and AI can be combined to create a commentator, presenter, narrator, or similar spoken persona.
 
-> **Status: POC 01 – Local Speech Synthesis with Kokoro-82M.** The local command-line application synthesizes English text to WAV. See the [phase report](docs/phases/POC-001-local-speech-synthesis-with-kokoro-82m.md) for measurements and listening samples.
+> **Status: POC 02 – Voice Expression and Emotional Variation.** The local CPU listening package compares seven delivery profiles across four Kokoro voices. See the [phase report](docs/phases/POC-002-voice-expression-and-emotional-variation.md) for the controls, measurements, and listening procedure.
 
 ## Objectives
 
@@ -43,7 +43,7 @@ The full development guidelines are in [AGENTS.md](AGENTS.md).
 |---|---|
 | Repository structure, development guidelines, licensing | Implemented (POC 00) |
 | Local speech synthesis with Kokoro-82M and ONNX Runtime | Implemented (POC 01) |
-| Voice quality and speech characteristics evaluation | Listening samples generated (POC 01). Extended evaluation planned (POC 02). |
+| Voice quality and speech characteristics evaluation | Matched profile and diagnostic samples generated (POC 02). Human listening review pending. |
 | Runtime integration and distribution (native, C#) | Planned (POC 03) |
 | Language models, dynamic text, commentary orchestration | Future research |
 
@@ -107,9 +107,9 @@ Repository structure, documentation, licensing, and development guidelines. Repo
 
 Evaluate local English speech synthesis using Kokoro-82M and ONNX Runtime through a command-line application. See the [phase report](docs/phases/POC-001-local-speech-synthesis-with-kokoro-82m.md).
 
-### POC 02 – Voice Quality and Speech Characteristics
+### POC 02 – Voice Expression and Emotional Variation
 
-Evaluate voice selection, pronunciation, speech speed, expressiveness, and suitability for commentary and presentation.
+Compare punctuation, speech rate, pronunciation, and segmented pacing through matched commentary and presentation samples. See the [phase report](docs/phases/POC-002-voice-expression-and-emotional-variation.md).
 
 ### POC 03 – Runtime Integration and Distribution
 
@@ -151,6 +151,18 @@ The setup downloads the English tagger and about 340 MB of Kokoro assets. The as
 The defaults are CPU, `af_heart`, `1.0` speed, `models/kokoro-v1.0`, and `output/audio/speech.wav`. The CLI accepts speeds from `0.5` to `2.0` and writes mono PCM16 WAV at Kokoro's native 24 kHz. Listening samples go to `output/audio/poc-01/` and benchmark JSON goes to `output/benchmarks/`.
 
 For a compatible NVIDIA GPU, the optional `.[cuda]` extra installs the CUDA build of ONNX Runtime. Use a separate virtual environment with that extra in place of `.[cpu]` and pass `--device gpu`. On the tested RTX 5090, CUDA failed with a missing kernel image and DirectML failed on a convolution. Use the CPU setup on that machine. [Benchmark report](docs/benchmarks/2026-12-06-kokoro-82m.md).
+
+## POC 02 listening review
+
+With the CPU environment and the same local assets, generate and verify the review package:
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.evaluate_expression samples
+.\.venv\Scripts\python.exe -m scripts.evaluate_expression verify
+Invoke-Item output/audio/poc-02/index.html
+```
+
+The page opens from disk and plays the 28 primary takes and 76 matched diagnostics. `guide.json` in the same folder records each passage, exact inputs, speech rates, pauses, relative audio paths, and waveform measurements. The profiles are experimental presets for delivery. Human listening is needed to rate emotional credibility and voice suitability.
 
 ## Contributing
 

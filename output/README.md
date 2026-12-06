@@ -15,3 +15,5 @@ output/
 
 - Summarize benchmark results in a curated report in [docs/benchmarks/](../docs/benchmarks/).
 - Audio samples may be published only after review, as described in [CONTRIBUTING.md](../CONTRIBUTING.md#what-not-to-commit).
+
+For POC 02, open `audio/poc-02/index.html` in a browser after generating the [listening package](../README.md#poc-02-listening-review). The folder also contains the listening guide and the WAV files referenced by the page.

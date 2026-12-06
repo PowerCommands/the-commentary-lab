@@ -1,8 +1,10 @@
 # Architecture Overview
 
-**Status:** POC 01 implements the local path from English text to a WAV file. The broader architecture below guides future phases.
+**Status:** POC 02 adds configurable delivery and explicit speech-segment assembly to the POC 01 local English synthesis path. The broader architecture below guides future phases.
 
 The CLI calls one Kokoro-specific implementation. Misaki converts text to phonemes, ONNX Runtime synthesizes a waveform per chunk, and the WAV writer exports the samples at 24 kHz. The evaluation script reuses the inference session to measure repeated synthesis. [POC 01 report](../phases/POC-001-local-speech-synthesis-with-kokoro-82m.md).
+
+The [expression module](../../src/commentary_lab/expression.py) accepts text or explicit segments, a caller-selected voice, and a named or custom rate and fade configuration. Each segment uses the same Kokoro synthesis entry point and can override the rate. The module joins speech with exact sample-count silence and short edge fades where configured. It preserves 24 kHz mono. The [POC 02 corpus](../../scripts/expression_cases.py) supplies its own wording, pronunciation annotations, and segment boundaries. The profile names describe intended delivery. Kokoro receives text, voice, and speed. [POC 02 report](../phases/POC-002-voice-expression-and-emotional-variation.md).
 
 ## Goals
 
@@ -97,8 +99,8 @@ Describe how a persona sounds and speaks.
 
 Prepare synthesized audio for output.
 
-- Possible operations: resampling, loudness normalization, silence trimming, concatenation, crossfades, and format conversion.
-- These are added only when an experiment shows that they are needed.
+- POC 02 implements concatenation, exact inserted silence, and optional short fade-outs and fade-ins at explicit joins.
+- Resampling, loudness normalization, silence trimming, overlapping crossfades, and other format conversions remain candidates for future experiments.
 
 ### Audio playback and export
 

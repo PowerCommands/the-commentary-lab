@@ -20,6 +20,8 @@ if TYPE_CHECKING:
 DEFAULT_MODEL_DIR = Path("models/kokoro-v1.0")
 DEFAULT_VOICE = "af_heart"
 SAMPLE_RATE = 24_000
+MIN_SPEED = 0.5
+MAX_SPEED = 2.0
 MAX_CHUNK = 400
 THREADS = 4
 _VOICE_ROWS = 510
@@ -133,7 +135,7 @@ class Kokoro:
         self, text: str, voice: str = DEFAULT_VOICE, speed: float = 1.0
     ) -> Iterator[NDArray[np.float32]]:
         """Yield native 24 kHz samples for each successive inference chunk."""
-        if not 0.5 <= speed <= 2.0:
+        if not MIN_SPEED <= speed <= MAX_SPEED:
             raise ValueError("Speech speed must be between 0.5 and 2.0.")
         chunks = self.phonemize(text, voice)
         np = self._np

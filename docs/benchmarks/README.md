@@ -3,6 +3,7 @@
 This directory contains curated benchmark reports that are intended for publication. Raw results go to `output/benchmarks/`, which Git ignores. A report here summarizes them.
 
 - [Kokoro-82M CPU baseline and RTX 5090 compatibility](2026-12-06-kokoro-82m.md)
+- [Kokoro-82M expression and segmented pacing on CPU](2026-12-06-kokoro-expression-cpu.md)
 
 ## Naming
 
