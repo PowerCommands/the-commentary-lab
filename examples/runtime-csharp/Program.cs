@@ -11,7 +11,9 @@ if (args.Length != 2)
 }
 
 string root = Path.GetFullPath(args[0]);
-var start = new ProcessStartInfo(Path.Combine(root, "python", "python.exe"))
+string nativeWorker = Path.Combine(root, "CommentaryWorker.exe");
+bool useNative = File.Exists(nativeWorker);
+var start = new ProcessStartInfo(useNative ? nativeWorker : Path.Combine(root, "python", "python.exe"))
 {
     UseShellExecute = false,
     CreateNoWindow = true,
@@ -22,8 +24,11 @@ var start = new ProcessStartInfo(Path.Combine(root, "python", "python.exe"))
     StandardOutputEncoding = Encoding.UTF8,
     StandardErrorEncoding = Encoding.UTF8,
 };
-start.ArgumentList.Add("-B");
-start.ArgumentList.Add(Path.Combine(root, "worker.py"));
+if (!useNative)
+{
+    start.ArgumentList.Add("-B");
+    start.ArgumentList.Add(Path.Combine(root, "worker.py"));
+}
 using var worker = new Process { StartInfo = start };
 using var requestDeadline = new CancellationTokenSource(TimeSpan.FromMinutes(2));
 var ct = requestDeadline.Token;

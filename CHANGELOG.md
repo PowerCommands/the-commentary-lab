@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- POC 05 – Self-contained Windows x64 .NET 10 FP32 worker, local ZIP with SHA-256 sidecar, English frontend and inference comparisons, and native runtime validation.
 - POC 04 – CPU execution profiles, explicit experimental ONNX model selection, optional package test-suite trimming, host coexistence and sustained-run measurements, and identified and blind listening comparisons.
 
 - POC 03 – Windows x64 standalone worker and ZIP build, asynchronous JSON Lines integration, a C# example, performance measurements, and a matched listening comparison.
@@ -25,6 +26,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- The C# host example can launch either extracted worker package.
 - PCM conversion reuses its temporary float buffer. The worker releases completed response buffers when publication ends.
 
 - Recorded qualitative POC 02 listening observations for the four evaluated voices.

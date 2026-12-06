@@ -17,6 +17,7 @@ from tempfile import TemporaryDirectory
 from commentary_lab.worker import verify_assets
 
 from .build_runtime import DEFAULT_OUTPUT
+from .build_dotnet_runtime import verify_bundle
 from .runtime_client import RuntimeClient
 
 
@@ -39,7 +40,61 @@ def _validate_wav(wav: bytes) -> float:
         return duration
 
 
+def _dotnet_modules(client: RuntimeClient, install: Path) -> list[str]:
+    # Inspect the live process so an installed system CLR or CRT cannot mask a missing file.
+    launcher = _system_tool("WindowsPowerShell/v1.0/powershell.exe")
+    modules = subprocess.check_output(
+        [str(launcher), "-NoProfile", "-NonInteractive", "-Command",
+         f"[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
+         f"(Get-Process -Id {client.process.pid}).Modules | ForEach-Object {{ $_.FileName }}"],
+        encoding="utf-8", timeout=30,
+    )
+    loaded = {Path(value).name.lower(): Path(value) for value in modules.splitlines() if value}
+    expected = {"coreclr.dll", "hostfxr.dll", "hostpolicy.dll", "onnxruntime.dll", "uccharan.dll",
+                "msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll"}
+    missing = expected - loaded.keys()
+    external = {name for name in expected & loaded.keys()
+                if loaded[name].resolve().parent != install.resolve()}
+    if missing or external:
+        raise ValueError(f"Native modules missing: {sorted(missing)}. External: {sorted(external)}.")
+    if any(name.startswith("python") for name in loaded):
+        raise ValueError("The .NET worker loaded a Python runtime.")
+    return sorted(expected)
+
+
+def _network_endpoints(client: RuntimeClient) -> list[str]:
+    rows = subprocess.check_output([str(_system_tool("netstat.exe")), "-ano"],
+                                   text=True, timeout=30)
+    return [line.strip() for line in rows.splitlines()
+            if line.split() and line.split()[-1] == str(client.process.pid)
+            and line.split()[0] in {"TCP", "UDP"}]
+
+
+def _dotnet_protocol(client: RuntimeClient, ordinary: dict, wav: bytes) -> dict:
+    client.send_raw(b" " * (64 * 1024) + b"\n")
+    _, oversized = client.expect("error")
+    client.send_raw(b'{"id":"invalid","op":"\xff"}\n')
+    _, malformed = client.expect("error")
+    if (oversized["code"], malformed["code"]) != ("line_too_large", "invalid_json"):
+        raise ValueError("The .NET worker failed to reject malformed line input.")
+
+    fields = {"voice": ordinary["voice"], "speed": 0.98, "include_phonemes": True,
+              "phoneme_chunks": ordinary["phonemes"][0]}
+    _, exact = client.synthesize(**fields)
+    if exact != wav:
+        raise ValueError("Sending identical phonemes did not reproduce the native WAV.")
+    if not any("ʃəvˈɔn" in chunk for chunk in ordinary["phonemes"][0]):
+        raise ValueError("The literal Unicode pronunciation override was lost.")
+    invalid = client.send("synthesize", voice=fields["voice"], phoneme_chunks=["☃"])
+    client.expect("accepted", invalid)
+    _, error = client.expect("error", invalid)
+    if error["code"] != "invalid_text":
+        raise ValueError("Unsupported phoneme input did not produce invalid_text.")
+    return {"bounded_utf8_framing": True, "exact_phoneme_replay": True}
+
+
 def _exercise_worker(install: Path, cwd: Path, arguments: tuple[str, ...]) -> dict:
+    dotnet = (install / "CommentaryWorker.exe").is_file()
     with RuntimeClient(install, cwd=cwd, isolated=True, arguments=arguments) as client:
         client.expect("starting")
         _, ready = client.expect("ready")
@@ -47,6 +102,7 @@ def _exercise_worker(install: Path, cwd: Path, arguments: tuple[str, ...]) -> di
         _, inventory = client.expect("voices", voices)
         if len(inventory["voices"]) != 28:
             raise ValueError("The installed voice catalogue is incomplete.")
+        endpoints_at_ready = _network_endpoints(client) if dotnet else []
 
         invalid = client.send("synthesize", voice="unknown", text="Hello.")
         _, error = client.expect("error", invalid)
@@ -59,7 +115,8 @@ def _exercise_worker(install: Path, cwd: Path, arguments: tuple[str, ...]) -> di
             raise ValueError("An unpronounceable request did not reach the synthesis error path.")
 
         text = "Our next guest is [Siobhan](/ʃəvˈɔn/)."
-        request = {"voice": "bf_emma", "profile": "conversational", "text": text}
+        request = {"voice": "bf_emma", "profile": "conversational", "text": text,
+                   "include_phonemes": True}
         message = {"op": "synthesize", "id": "utf8", **request}
         client.send_raw(json.dumps(message, ensure_ascii=False).encode("utf-8") + b"\r\n")
         client.expect("accepted", "utf8")
@@ -68,6 +125,12 @@ def _exercise_worker(install: Path, cwd: Path, arguments: tuple[str, ...]) -> di
         if first["audio_seconds"] != result["audio_seconds"]:
             raise ValueError("Repeated requests produced different durations.")
         duration = _validate_wav(wav)
+        additional = {}
+        if dotnet:
+            additional = _dotnet_protocol(client, result, wav)
+            native = _dotnet_modules(client, install)
+            if endpoints_at_ready or _network_endpoints(client):
+                raise ValueError("The worker had a TCP or UDP endpoint during local validation.")
 
         speech = {"voice": "am_michael", "text": "The queue is ready."}
         requests = [client.send("synthesize", **speech) for _ in range(3)]
@@ -96,15 +159,16 @@ def _exercise_worker(install: Path, cwd: Path, arguments: tuple[str, ...]) -> di
             raise ValueError("Queued requests did not drain in FIFO order.")
         if not (saw_health and saw_shutdown):
             raise ValueError("Health or shutdown acknowledgment was missing.")
-        native = [line for line in client.diagnostics().splitlines() if line.startswith("Loaded ")]
-        for dll in ("python310.dll", "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"):
-            if f"Loaded {dll} app-local=True" not in native:
-                raise ValueError(f"The worker did not report an app-local module for {dll}. {native}")
+        if not dotnet:
+            native = [line for line in client.diagnostics().splitlines() if line.startswith("Loaded ")]
+            for dll in ("python310.dll", "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"):
+                if f"Loaded {dll} app-local=True" not in native:
+                    raise ValueError(f"The worker did not report an app-local module for {dll}. {native}")
         return {
             "voices": len(inventory["voices"]), "protocol": ready["protocol"],
-            "completed": 5, "invalid_voice": True, "failed_then_recovered": True,
+            "completed": 6 if dotnet else 5, "invalid_voice": True, "failed_then_recovered": True,
             "readiness": True, "fifo_shutdown": True, "utf8_request": True,
-            "wav_duration_seconds": duration, "app_local_modules": native,
+            "wav_duration_seconds": duration, "app_local_modules": native, **additional,
         }
 
 
@@ -126,20 +190,27 @@ def validate(archive: Path, arguments: tuple[str, ...] = ()) -> dict:
         cwd.mkdir()
         with zipfile.ZipFile(archive) as source:
             source.extractall(install)
+        dotnet = (install / "CommentaryWorker.exe").is_file()
         # Generic W includes SYNCHRONIZE, which can also prevent read/execute opens.
         _acl(install, "/deny", f"*{sid}:(OI)(CI)(WD,AD,WEA,WA,DE,DC)")
         try:
-            for directory in (install, install / "python", install / "app/commentary_lab"):
+            checked = (install, install / "models", install / "licenses") if dotnet else (
+                install, install / "python", install / "app/commentary_lab")
+            for directory in checked:
                 try:
                     (directory / "write-check").write_bytes(b"should be denied")
                 except PermissionError:
                     continue
                 raise ValueError("The install directory allowed writes during isolation validation.")
             results = _exercise_worker(install, cwd, arguments)
-            assets = verify_assets(install, install / "file-sha256.txt")
-            included = {path.relative_to(install) for path in install.rglob("*") if path.is_file()}
-            if included != set(assets) | {Path("file-sha256.txt")}:
-                raise ValueError("Running the worker changed the installed file inventory.")
+            if dotnet:
+                file_count = verify_bundle(install)
+            else:
+                assets = verify_assets(install, install / "file-sha256.txt")
+                included = {path.relative_to(install) for path in install.rglob("*") if path.is_file()}
+                if included != set(assets) | {Path("file-sha256.txt")}:
+                    raise ValueError("Running the worker changed the installed file inventory.")
+                file_count = len(assets)
         finally:
             _acl(install, "/remove:d", f"*{sid}")
 
@@ -157,12 +228,14 @@ def validate(archive: Path, arguments: tuple[str, ...] = ()) -> dict:
                 _, error = client.expect("error")
                 if error["code"] != "asset_verification_failed" or client.process.wait(timeout=20) != 1:
                     raise ValueError("Startup did not reject missing or corrupted model assets.")
+        isolation = ({"app_local_dotnet": True, "python_artifacts_absent": True,
+                      "worker_network_endpoint_snapshots_clear": True, "clean_vm": False}
+                     if dotnet else {"isolated_sys_path": True, "python_network_calls_blocked": True})
         return {
             **results, "missing_model_rejected": True, "corrupted_model_rejected": True,
-            "read_only_install": True, "verified_distribution_files": len(assets),
-            "isolated_sys_path": True, "windows_system32_only_on_path": True,
-            "python_network_calls_blocked": True, "different_working_directory": True,
-            "spaced_unicode_install_path": True, "elevated_administrator": elevated,
+            "read_only_install": True, "verified_distribution_files": file_count,
+            "windows_system32_only_on_path": True, "different_working_directory": True,
+            "spaced_unicode_install_path": True, "elevated_administrator": elevated, **isolation,
         }
 
 

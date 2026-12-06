@@ -22,3 +22,5 @@ For POC 02, open `audio/poc-02/index.html` in a browser after generating the [li
 For POC 03, open `audio/poc-03/index.html` to compare each reference take with the corresponding standalone take. The [build procedure](../README.md#poc-03-standalone-worker) creates the ZIP and extracts its contents under `distribution/`. Keep its build inputs, archives, audio, and raw measurements local.
 
 For POC 04, open `audio/poc-04/index.html` or `audio/poc-04/blind.html` after generating the matched audio. The guide records checks, levels, duration differences, and excluded exports. Benchmark and stability JSON goes in `benchmarks/poc-04/`. [Reproduction commands](../README.md#poc-04-runtime-optimization).
+
+For POC 05, open `audio/poc-05/blind.html` for randomized A/B tracks or `audio/poc-05/index.html` for labels, phoneme differences and the matching-input inference track. `audio/poc-05/comparisons.json` holds the measured durations, levels, pauses, PCM differences and audio hashes. Benchmark, stability and isolation JSON goes in `benchmarks/poc-05/`. [Reproduction commands](../README.md#poc-05-python-free-windows-worker).

@@ -70,6 +70,12 @@ def soak(bundle: Path, output: Path, seconds: int, requests: int, arguments: lis
                   "controls": [], "snapshots": [], "completed": False, "failures": []}
         record["snapshots"].append({"elapsed_seconds": 0, **process_counters(pid)})
         try:
+            invalid = client.send("synthesize", voice=VOICES[0], text="!!!")
+            client.expect("accepted", invalid)
+            _, error = client.expect("error", invalid)
+            if error["code"] != "invalid_text":
+                raise ValueError("The invalid text request did not report invalid_text.")
+            record["invalid_text_recovery"] = True
             for index in range(requests):
                 # Pace bursts over the full interval and leave idle time between bursts.
                 if index % 10 == 0:

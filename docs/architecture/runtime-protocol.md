@@ -1,6 +1,14 @@
 # Standalone worker protocol v1
 
-Launch one child using absolute paths and an argument vector. The Windows ZIP includes its own interpreter, application, dependencies, and model resources. The current directory can be anywhere. Pass `--model-dir` to use a different local asset directory and `--manifest` to supply its checksum manifest.
+Launch one child using absolute paths and an argument vector. Both Windows ZIPs include their application, runtime dependencies, and model resources. The current directory can be anywhere. Pass `--model-dir` to use a different local asset directory and `--manifest` to supply its checksum manifest.
+
+For the self-contained Windows x64 .NET worker:
+
+```powershell
+& "$runtime/CommentaryWorker.exe" --cpu-profile balanced
+```
+
+For the Python worker:
 
 ```powershell
 & "$runtime/python/python.exe" -B "$runtime/worker.py"
@@ -16,7 +24,7 @@ Choose the CPU execution profile when the process starts. The default launch use
 
 Use `--intra-threads` for the intra-operation thread count, `--inter-threads` to configure the parallel graph scheduler, and `--execution sequential|parallel` to select the scheduler. Use `--graph disabled|basic|extended|all` for graph optimizations, and `--spin` or `--no-spin` for thread spinning. A zero inter-operation count lets ONNX Runtime choose the pool size when parallel execution uses it. [CPU measurements](../benchmarks/2026-12-06-kokoro-runtime-optimization.md).
 
-The archive selects its packaged graph at startup. For an external asset directory, `--model` selects the ONNX filename under its `onnx/` directory, and `--manifest` supplies the checksum manifest covering that graph, tokenizer, and voice packs. Start a fresh worker to change CPU or model settings. CPU profiles are startup arguments. Synthesis request profiles continue to express delivery settings in protocol v1.
+The archive selects its packaged graph at startup. For an external asset directory, `--model` selects the ONNX filename under its `onnx/` directory, and `--manifest` supplies the checksum manifest covering that graph, tokenizer, and voice packs. The .NET worker supports only the reference `model.onnx`. Start a fresh worker to change CPU or model settings. CPU profiles are startup arguments. Synthesis request profiles continue to express delivery settings in protocol v1.
 
 ## Requests and responses
 
@@ -45,7 +53,9 @@ Use one `text` string or a `segments` array of up to 32 entries. The voice is re
 {"event":"error","id":"bad1","code":"invalid_request","message":"Select an installed voice from the voices response."}
 ```
 
-Use Misaki's `[word](/IPA/)` syntax for pronunciation overrides. `include_phonemes` optionally returns the filtered provider chunks for each segment. Use the Kokoro-supported phone inventory. Text and segment boundaries are caller-supplied. The preset changes rate and, where configured, fades.
+Both workers accept literal pronunciation overrides using `[word](/IPA/)` with the Kokoro phone inventory. The .NET frontend handles ordinary text around each override as separate spans. This can change nearby pronunciation or punctuation compared with Misaki. The .NET worker rejects NUL in text because its frontend uses native UTF-8 strings. `include_phonemes` optionally returns the filtered provider chunks for each segment. Text and segment boundaries are caller-supplied. The preset changes rate and, where configured, fades.
+
+For .NET inference diagnostics, put `phoneme_chunks` in place of `text` at the request or segment level. Each array takes one to 32 pre-segmented Kokoro strings with at most 400 supported phones per chunk and 4,000 characters for the whole request. Use ordinary `text` and `segments` for requests that need to run against both workers.
 
 A `completed` response includes `wav_base64` plus `voice`, `channels`, `sample_width` in bytes, `sample_rate`, `audio_seconds`, `segment_frames`, `pause_frames`, and `inference_chunks`. Decode Base64 to get a complete RIFF/WAVE byte buffer containing mono 24 kHz PCM16. For example, abbreviated here with the audio bytes elided:
 

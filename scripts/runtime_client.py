@@ -73,10 +73,15 @@ class RuntimeClient:
         arguments: tuple[str, ...] = (), response_timeout: float = 120,
     ) -> None:
         root = bundle.resolve()
-        command = [str(root / "python/python.exe"), "-B"]
-        if isolated:
-            command.extend(("-c", AUDIT_BOOTSTRAP))
-        command.extend((str(root / "worker.py"), *arguments))
+        native = root / "CommentaryWorker.exe"
+        use_native = native.is_file()
+        if use_native:
+            command = [str(native), *arguments]
+        else:
+            command = [str(root / "python/python.exe"), "-B"]
+            if isolated:
+                command.extend(("-c", AUDIT_BOOTSTRAP))
+            command.extend((str(root / "worker.py"), *arguments))
         environment = None
         if isolated:
             system = Path(os.environ["SystemRoot"])
@@ -84,6 +89,9 @@ class RuntimeClient:
                 "SystemRoot": str(system), "WINDIR": str(system), "PATH": str(system / "System32"),
                 "TEMP": str(cwd), "TMP": str(cwd),
             }
+            if use_native:
+                environment.update(DOTNET_ROOT=str(cwd), DOTNET_ROOT_X64=str(cwd),
+                                   DOTNET_MULTILEVEL_LOOKUP="0")
         self.errors = TemporaryFile(mode="w+b")
         self.started = perf_counter()
         try:

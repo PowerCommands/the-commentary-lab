@@ -1,0 +1,115 @@
+// Copyright 2027 PowerCommands
+// SPDX-License-Identifier: Apache-2.0
+using System.Buffers.Binary;
+using System.Text;
+using System.Text.Json;
+using CommentaryLab.Runtime;
+
+Check("Frame and recover after an oversized line", () =>
+{
+    using var input = new MemoryStream(Encoding.UTF8.GetBytes(new string(' ', Protocol.MaxLine) + "\n{}\r\n"));
+    var buffer = new byte[Protocol.MaxLine];
+    Assert(Protocol.ReadLine(input, buffer) == Protocol.MaxLine + 1);
+    int count = Protocol.ReadLine(input, buffer);
+    using var document = Protocol.Parse(buffer.AsMemory(0, count));
+    Assert(count == 4 && document.RootElement.ValueKind == JsonValueKind.Object);
+    Assert(Protocol.ReadLine(input, buffer) == 0);
+    Throws<DecoderFallbackException>(() => Protocol.Parse(new byte[] { 0xff }));
+    Throws<JsonException>(() => Protocol.Parse("[]"u8.ToArray()));
+});
+Check("Apply expression defaults and segment overrides", () =>
+{
+    var request = Parse("""
+        {"voice":"am_michael","profile":"dramatic","include_phonemes":true,
+         "segments":[{"text":"First.","pause_after_ms":550},{"text":"Second.","speed":1.2}]}
+        """);
+    Assert(request.FadeMs == 5 && request.IncludePhonemes && request.Segments.Length == 2);
+    Assert(request.Segments[0].Speed == .94f && request.Segments[0].PauseMs == 550);
+    Assert(request.Segments[1].Speed == 1.2f);
+    Assert(Parse("""{"voice":"am_michael","phoneme_chunks":["həlˈO."]}""").Segments[0].Chunks![0] == "həlˈO.");
+});
+Check("Reject out-of-range and ambiguous input", () =>
+{
+    Throws<ArgumentException>(() => Parse("""{"voice":"am_michael","text":"ok","speed":0.499999999}"""));
+    Throws<ArgumentException>(() => Parse("""{"voice":"am_michael","text":"a","phoneme_chunks":["b"]}"""));
+    Throws<ArgumentException>(() => Parse("""{"voice":"am_michael","segments":[{"text":"a","pause_after_ms":1}]}"""));
+    Throws<ArgumentException>(() => Parse("""{"voice":"am_michael","text":"\u0000"}"""));
+    Throws<ArgumentException>(() => Parse("""{"voice":"am_michael","text":"\uD800"}"""));
+    string astral = string.Concat(Enumerable.Repeat("😀", 4000));
+    Assert(Parse(JsonSerializer.Serialize(new { voice = "am_michael", text = astral })).Segments[0].Text == astral);
+    Throws<ArgumentException>(() => Parse(JsonSerializer.Serialize(new { voice = "am_michael", text = astral + "x" })));
+});
+Check("Prefer sentence boundaries and enforce the Kokoro chunk limit", () =>
+{
+    string sentence = string.Join(' ', Enumerable.Repeat("hello", 42)) + ".";
+    var chunks = EnglishFrontend.Split(sentence + " " + sentence);
+    Assert(chunks.SequenceEqual([sentence, sentence]));
+    Assert(EnglishFrontend.Split(new string('a', 399) + ".").Single().Length == 400);
+    Throws<SpeechTextException>(() => EnglishFrontend.Split(new string('a', 401)));
+    Throws<SpeechTextException>(() => EnglishFrontend.Split("!?"));
+});
+Check("Encode PCM16 saturation, ties to even, and exact silence", () =>
+{
+    float[] speech = [1, 1, 1, 1, 1, 1];
+    SpeechRenderer.ApplyFades(speech, 3, fadeIn: true, fadeOut: true);
+    Assert(speech.SequenceEqual([0, .5f, 1, 1, .5f, 0]));
+    byte[] wav = SpeechRenderer.EncodeWav([[-1.2f, .5f / 32768, 1.5f / 32768, 1.2f], [.5f]],
+        [2], 7, CancellationToken.None);
+    Assert(wav.AsSpan(0, 4).SequenceEqual("RIFF"u8));
+    Assert(BinaryPrimitives.ReadInt32LittleEndian(wav.AsSpan(24)) == 24000);
+    Assert(BinaryPrimitives.ReadInt32LittleEndian(wav.AsSpan(40)) == 14);
+    Assert(Enumerable.Range(0, 7).Select(i => BinaryPrimitives.ReadInt16LittleEndian(wav.AsSpan(44 + 2 * i)))
+        .SequenceEqual(new short[] { -32768, 0, 2, 32767, 0, 0, 16384 }));
+});
+Check("Drain accepted jobs in order on EOF without a model", () =>
+{
+    using var stream = new MemoryStream();
+    var worker = new Worker(["am_michael"], (request, _) => new() { ["voice"] = request.Voice },
+        new Protocol(stream));
+    using var input = new MemoryStream(Encoding.UTF8.GetBytes(
+        "{\"op\":\"synthesize\",\"id\":\"a\",\"voice\":\"am_michael\",\"text\":\"One.\"}\n" +
+        "{\"op\":\"synthesize\",\"id\":\"b\",\"voice\":\"am_michael\",\"text\":\"Two.\"}\n"));
+    worker.Serve(input);
+    var completed = Encoding.UTF8.GetString(stream.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+        .Where(line => line.Contains("\"completed\"", StringComparison.Ordinal));
+    Assert(completed.SequenceEqual(["{\"event\":\"completed\",\"id\":\"a\",\"voice\":\"am_michael\"}",
+        "{\"event\":\"completed\",\"id\":\"b\",\"voice\":\"am_michael\"}"]));
+});
+
+static SpeechRequest Parse(string text)
+{
+    using var json = JsonDocument.Parse(text);
+    return SpeechRequest.Parse(Protocol.Fields(json.RootElement), ["am_michael"]);
+}
+
+static void Check(string name, Action test)
+{
+    test();
+    Console.WriteLine($"PASS {name}");
+}
+
+static void Assert(bool condition)
+{
+    if (!condition)
+        throw new InvalidOperationException("The test condition failed.");
+}
+
+static void Throws<T>(Action action) where T : Exception
+{
+    try { action(); }
+    catch (T) { return; }
+    throw new InvalidOperationException($"Expected {typeof(T).Name}.");
+}
+
+namespace CommentaryLab.Runtime
+{
+    // Keep unit tests runnable without restoring ONNX Runtime or loading model and linguistic assets.
+    internal sealed class Kokoro
+    {
+        public const int SampleRate = 24000;
+        public const int MaxChunk = 400;
+
+        public float[] Infer(string chunk, string voice, float speed) =>
+            throw new InvalidOperationException("Unit tests cannot call the model.");
+    }
+}

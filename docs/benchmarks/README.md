@@ -6,6 +6,7 @@ This directory contains curated benchmark reports that are intended for publicat
 - [Kokoro-82M expression and segmented pacing on CPU](2026-12-06-kokoro-expression-cpu.md)
 - [Kokoro-82M standalone Windows x64 worker](2026-12-06-standalone-runtime-cpu.md)
 - [Kokoro-82M model and CPU optimization on Windows](2026-12-06-kokoro-runtime-optimization.md)
+- [Kokoro-82M FP32 in the Python and .NET Windows workers](2026-12-06-kokoro-dotnet-runtime.md)
 
 ## Naming
 

@@ -6,3 +6,7 @@ See the LICENSE file for the full license text.
 
 Third-party components are subject to their own licenses and terms.
 See THIRD_PARTY_NOTICES.md.
+
+The POC 05 local Windows x64 .NET evaluation distribution includes
+uccharan, Copyright 2026 Abhinav Gautam and the uccharan contributors.
+See licenses/uccharan/NOTICE in that distribution for its full attribution.

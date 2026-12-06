@@ -2,7 +2,7 @@
 
 A proof-of-concept project that tests how speech synthesis and AI can be combined to create a commentator, presenter, narrator, or similar spoken persona.
 
-> **Status: POC 04 – Model Optimization and Runtime Performance.** The Windows x64 worker supports selectable CPU scheduling and checksum-pinned experimental model builds. [Phase report](docs/phases/POC-004-model-optimization-and-runtime-performance.md).
+> **Status: POC 05 – Python-Free Native .NET Runtime.** A self-contained Windows x64 .NET worker runs Kokoro FP32 and supports the existing host protocol. Review pronunciation differences and release gates before adoption. [Phase report](docs/phases/POC-005-python-free-native-dotnet-runtime.md).
 
 ## Objectives
 
@@ -46,6 +46,7 @@ The full development guidelines are in [AGENTS.md](AGENTS.md).
 | Voice quality and speech characteristics evaluation | POC 02 generated matched takes and recorded human voice observations. |
 | Runtime integration and distribution | POC 03 provides a local Windows x64 prototype and a C# integration example. |
 | Model optimization and runtime performance | POC 04 compares model precision, CPU scheduling, runtime footprint, and host coexistence. |
+| Python-free native runtime | POC 05 adds a .NET 10 Windows x64 worker and compares it with the Python FP32 reference. |
 | Language models, dynamic text, commentary orchestration | Future research |
 
 ## Architecture vision
@@ -88,7 +89,7 @@ the-commentary-lab/
 │   ├── research/             Research notes on engines, models, and techniques
 │   ├── benchmarks/           Curated, published benchmark reports
 │   └── phases/               Phase reports (one per POC phase)
-├── src/                      Python source code
+├── src/                      Python package and C# worker
 ├── tests/                    Offline automated tests
 ├── scripts/                  Utility and benchmark scripts
 ├── examples/                 Curated examples intended for publication
@@ -221,6 +222,38 @@ The archive uses the pinned FP32 reference by default. To assemble a separate lo
 Launch a Q8/FP16 experimental archive with `--graph disabled --no-spin`. That export failed during startup with full graph optimization. The listening generator uses the tested flags for Q8/FP16.
 
 The private worker accepts `--cpu-profile low-impact`, `--cpu-profile balanced`, or `--cpu-profile performance` at process launch. Each profile is independent of the delivery profile in a synthesis request. See the [launch settings](docs/architecture/runtime-protocol.md#cpu-and-model-selection), [measurements](docs/benchmarks/2026-12-06-kokoro-runtime-optimization.md), and [redistribution obligations](THIRD_PARTY_NOTICES.md#poc-04-experimental-model-exports).
+
+## POC 05 Python-free Windows worker
+
+Build from the repository root with the pinned .NET SDK 10.0.201 and the [CPU development environment and local models](#getting-started). The fetch step accesses the pinned sources. Build and verification use local inputs.
+
+```powershell
+$python = '.\.venv\Scripts\python.exe'
+& $python scripts/download_kokoro.py --verify-only
+& $python -m scripts.build_dotnet_runtime fetch
+& $python -m scripts.build_dotnet_runtime build
+& $python -m scripts.build_dotnet_runtime verify
+$native = 'output/distribution/commentary-lab-win-x64-dotnet'
+dotnet run --project examples/runtime-csharp/RuntimeExample.csproj -- $native output/audio/poc-05-csharp.wav
+& $python -m scripts.validate_runtime --archive "$native.zip" --output output/benchmarks/poc-05/isolation.json
+```
+
+The ZIP, its SHA-256 sidecar, and the extracted directory are under `output/distribution/`. A Windows x64 host launches `CommentaryWorker.exe` directly and communicates over JSON Lines. The distribution includes CoreCLR, ONNX Runtime CPU, the English frontend, and all 28 pinned voices. The extracted worker requires no Python installation, separate .NET runtime, or elevated permissions. FP32 remains the model for this phase. The example host runs on .NET 8. [Worker protocol](docs/architecture/runtime-protocol.md).
+
+On a Windows system with only the extracted ZIP and [the PowerShell smoke test](scripts/Test-DotNetRuntime.ps1), run `./Test-DotNetRuntime.ps1 -Bundle <extracted-directory>` to verify startup, the voice catalogue, WAV synthesis on all four review voices, and shutdown.
+
+Generate the listening comparison against the same-procedure POC 04 FP32 build, using its chosen directory as `$reference`. Open the blind page first for an unlabelled A/B review.
+
+```powershell
+$reference = 'output/distribution/commentary-lab-win-x64-poc04'
+& $python -m scripts.dotnet_review samples --python-bundle $reference
+& $python -m scripts.dotnet_review verify
+Invoke-Item output/audio/poc-05/blind.html
+& $python -m scripts.benchmark_dotnet_runtime --python-bundle $reference
+& $python -m scripts.runtime_stability --bundle $native --output output/benchmarks/poc-05/stability-balanced.json --worker-arg=--cpu-profile --worker-arg=balanced
+```
+
+See the [phase report](docs/phases/POC-005-python-free-native-dotnet-runtime.md) and [third-party notices](THIRD_PARTY_NOTICES.md#poc-05-native-dotnet-runtime) for the adoption and redistribution gates.
 
 ## Contributing
 
